@@ -225,7 +225,7 @@ def process_action(f):
     @functools.wraps(f)
     async def wrapper(request):
         try:
-            await f(request)
+            await f(request, request.app["aiovisor"])
         except Exception as error:
             text = f'<span id="error">{error}</span>'
             return HTML(text, reason=str(error), status=200)
@@ -236,8 +236,7 @@ def process_action(f):
 
 @routes.post("/process/start/{name}")
 @process_action
-async def process_start(request):
-    aiovisor = request.app["aiovisor"]
+async def process_start(request, aiovisor):
     name = request.match_info["name"]
     process = aiovisor.process(name)
     await process.start()
@@ -245,8 +244,7 @@ async def process_start(request):
 
 @routes.post("/process/stop/{name}")
 @process_action
-async def process_stop(request):
-    aiovisor = request.app["aiovisor"]
+async def process_stop(request, aiovisor):
     name = request.match_info["name"]
     process = aiovisor.process(name)
     await process.stop()
@@ -254,8 +252,7 @@ async def process_stop(request):
 
 @routes.post("/process/kill/{name}")
 @process_action
-async def process_kill(request):
-    aiovisor = request.app["aiovisor"]
+async def process_kill(request, aiovisor):
     name = request.match_info["name"]
     process = aiovisor.process(name)
     await process.kill()

@@ -1,4 +1,3 @@
-import datetime
 import enum
 import time
 import asyncio
@@ -121,22 +120,6 @@ class Process:
     def pid(self):
         if self.is_running:
             return self.proc.pid
-
-    @property
-    def start_datetime(self):
-        return (
-            None
-            if self.start_time is None
-            else datetime.datetime.fromtimestamp(self.start_time)
-        )
-
-    @property
-    def stop_datetime(self):
-        return (
-            None
-            if self.stop_time is None
-            else datetime.datetime.fromtimestamp(self.stop_time)
-        )
 
     def ps(self):
         return get_ps(self.pid)
