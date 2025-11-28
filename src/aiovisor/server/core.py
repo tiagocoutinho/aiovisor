@@ -1,3 +1,4 @@
+import functools
 import os
 import enum
 import time
@@ -75,3 +76,16 @@ class AIOVisor:
 
     def process(self, name):
         return self.procs[name]
+
+    def process_group(self, name):
+        return {
+            proc for proc in self.procs.values() if proc.config.get("group") == name
+        }
+    
+    @functools.cached_property
+    def process_groups(self):
+        result = {}
+        for name, proc in self.procs.items():
+            group = result.setdefault(proc.config["group"], {})
+            group[name] = proc
+        return result

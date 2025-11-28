@@ -66,7 +66,6 @@ PAGE = """\
   <div style="padding: 10px;">
     {processes}
   </div>
-  <div id="message"></div>
   <div class="error"><span id="error"></span></div>
 </body>
 
@@ -106,29 +105,12 @@ def render_process_buttons(proc):
     )
 
 
-class ProcessTable:
-    base_path = "/processes/table"
+class BaseProcessTable:
 
-    cols = [
-        Column("Name", lambda p: p["name"]),
-        Column("State", lambda p: p["state"]["state"].name, classes=lambda p: [p["state"]["state"].name.lower()]),
-        Column("PID", lambda p: p["state"]["pid"]),
-        Column("Started", lambda p: human_timestamp(p["state"]["start_time"])),
-        Column("Stopped", lambda p: human_timestamp(p["state"]["stop_time"])),
-        Column(
-            "RSS",
-            lambda p: human_bytes(p["ps"].get("memory_full_info", {}).get("rss")),
-        ),
-        Column("Command", lambda p: p["ps"].get("cmdline")),
-        Column("Process name", lambda p: p["ps"].get("name")),
-        Column("Controls", render_process_buttons),
-        Column("Last return code", lambda p: p["state"]["last_returncode"]),
-        Column("Last error", lambda p: p["state"]["last_error"]),
-    ]
-
-    def __init__(self, aiovisor, table_id="processes"):
+    def __init__(self, aiovisor, table_id):
         self.aiovisor = aiovisor
         self.table_id = table_id
+        self.base_path = f"/processes/table/{self.table_id}"
 
     def iter_render_header(self):
         yield "<thead><tr>"
@@ -169,6 +151,38 @@ class ProcessTable:
         return "\n".join(self.iter_render())
 
 
+class ProcessTable(BaseProcessTable):
+
+    cols = [
+        Column("Name", lambda p: p["name"]),
+        Column("State", lambda p: p["state"]["state"].name, classes=lambda p: [p["state"]["state"].name.lower()]),
+        Column("PID", lambda p: p["state"]["pid"]),
+        Column("Started", lambda p: human_timestamp(p["state"]["start_time"])),
+        Column("Stopped", lambda p: human_timestamp(p["state"]["stop_time"])),
+        Column(
+            "RSS",
+            lambda p: human_bytes(p["ps"].get("memory_full_info", {}).get("rss")),
+        ),
+        Column("Command", lambda p: p["ps"].get("cmdline")),
+        Column("Process name", lambda p: p["ps"].get("name")),
+        Column("Controls", render_process_buttons),
+        Column("Last return code", lambda p: p["state"]["last_returncode"]),
+        Column("Last error", lambda p: p["state"]["last_error"]),
+    ]
+
+    def __init__(self, aiovisor):
+        super().__init__(aiovisor, "main")
+
+
+class ProcessGroupTable(BaseProcessTable):
+
+    cols = [
+        Column("Name", lambda p: p["name"]),
+        Column("State", lambda p: p["state"]["state"].name, classes=lambda p: [p["state"]["state"].name.lower()]),
+        Column("Controls", render_process_buttons),
+    ]
+
+
 def human_bytes(num_bytes: int | None) -> str:
     if num_bytes is None:
         return "---"
@@ -198,9 +212,14 @@ async def index(request):
     return HTML(PAGE.format(title=aiovisor.config["main"]["name"], processes=processes))
 
 
-@routes.get("/processes/table/events")
+@routes.get("/processes/table/{table_id}/events")
 async def processes_events(request):
-    table = ProcessTable(request.app["aiovisor"])
+    aiovisor = request.app["aiovisor"]
+    table_id = request.match_info["table_id"]
+    if table_id == "main":
+        table = ProcessTable(aiovisor)
+    else:
+        table = ProcessGroupTable(aiovisor, table_id)
     events = asyncio.Queue()
 
     def on_process_state_event(sender, old_state, new_state):

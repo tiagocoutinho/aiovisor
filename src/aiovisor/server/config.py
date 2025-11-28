@@ -85,6 +85,7 @@ def config_program(name, cfg):
         user=None,
         umask=-1 if is_posix else None,
         resources={},
+        group="main",
         shell=False,
     )
     if is_posix:
