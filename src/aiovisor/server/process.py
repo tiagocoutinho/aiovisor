@@ -110,6 +110,9 @@ class Process:
         self.last_error = None
         self.last_returncode = None
 
+    def __getattr__(self, name):
+        return self.config[name]
+
     @property
     def is_running(self):
         if self.proc is None:

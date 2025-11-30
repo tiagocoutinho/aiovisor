@@ -77,7 +77,7 @@ class AIOVisor:
     def process(self, name):
         return self.procs[name]
 
-    def process_group(self, name):
+    def group_processes(self, name):
         return {
             proc for proc in self.procs.values() if proc.config.get("group") == name
         }

@@ -1,3 +1,7 @@
+* {
+    font-family: sans-serif;
+}
+
 table.processes {
     width: 100%;
 }
@@ -16,8 +20,8 @@ th.process-name {
 
 table.processes th.state,
 th.pid,
-th.rss {
-    width: 80px;
+th.rss, th.controls {
+    width: 85px;
 }
 
 table.processes th.started,
@@ -27,6 +31,15 @@ th.stopped {
 
 table.processes tr {
     height: 32px;
+}
+
+table.processes td.started,
+td.stopped {
+    text-align: center;
+}
+
+table.processes td.pid {
+    text-align: right;
 }
 
 table.processes td.state {
@@ -76,4 +89,30 @@ nav.navbar {
 .error {
     background-color: red;
     color: white;
+}
+
+.card {
+  background-color: #fff;
+  border: 1px solid rgba(0, 0, 0, 0.125);
+  border-radius: 0.5rem;
+  box-shadow: 0 0.125rem 0.25rem rgba(0, 0, 0, 0.075);
+  overflow: hidden;
+  max-width: 400px;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
+
+.card-header {
+  padding: 0.75rem 1rem;
+  background-color: rgba(0, 0, 0, 0.03);
+  border-bottom: 1px solid rgba(0, 0, 0, 0.125);
+  font-size: 1.25rem;
+  font-weight: 500;
+  color: #212529;
+  border-radius: 0.5rem 0.5rem 0 0; /* only round top corners */
+}
+
+.card-body {
+  padding: 0.75rem 0.75rem;
+  color: #212529;
+  line-height: 1.5;
 }

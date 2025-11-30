@@ -66,7 +66,12 @@ PAGE = """\
   <div style="padding: 10px;">
     {processes}
   </div>
-  <div class="error"><span id="error"></span></div>
+
+  <div style="padding: 10px;width:25%;" >
+    {groups}
+  </div>
+
+    <div class="error"><span id="error"></span></div>
 </body>
 
 </html>
@@ -79,7 +84,6 @@ class Column:
         self.getter = getter
         self.classes = classes
         self.class_ = name.lower().replace(" ", "-")
-
 
     def render_header(self):
         return f'<th scope="col" class="{self.class_}">{self.name}</th>'
@@ -106,11 +110,16 @@ def render_process_buttons(proc):
 
 
 class BaseProcessTable:
-
-    def __init__(self, aiovisor, table_id):
+    def __init__(self, aiovisor, table_name):
         self.aiovisor = aiovisor
-        self.table_id = table_id
-        self.base_path = f"/processes/table/{self.table_id}"
+        self.table_name = table_name
+
+    @property
+    def base_path(self):
+        raise NotImplementedError
+
+    def rows(self):
+        return self.aiovisor.procs.values()
 
     def iter_render_header(self):
         yield "<thead><tr>"
@@ -119,7 +128,7 @@ class BaseProcessTable:
 
     def iter_render_row(self, row):
         info = row.info()
-        yield f"""<tr id="{self.table_id}-{row.name}" class="">"""
+        yield f"""<tr id="{self.table_name}-{row.name}" class="">"""
         yield from (col.render_cell(info) for col in self.cols)
         yield "</tr>"
 
@@ -129,8 +138,8 @@ class BaseProcessTable:
 
     def iter_render_body(self, rows=None):
         if rows is None:
-            rows = self.aiovisor.procs.values()
-        yield f"""<tbody id="{self.table_id}-body">"""
+            rows = self.rows()
+        yield f"""<tbody id="{self.table_name}-body">"""
         yield from self.iter_render_rows(rows)
         yield "</tbody>"
 
@@ -138,7 +147,7 @@ class BaseProcessTable:
         yield ""
 
     def iter_render(self, rows=None):
-        yield f"""<table id="{self.table_id}" data-init="@get('{self.base_path}/events')" class="processes">"""
+        yield f"""<table data-init="@get('{self.base_path}/events')" class="processes">"""
         yield from self.iter_render_header()
         yield from self.iter_render_body(rows)
         yield from self.iter_render_footer()
@@ -152,10 +161,13 @@ class BaseProcessTable:
 
 
 class ProcessTable(BaseProcessTable):
-
     cols = [
         Column("Name", lambda p: p["name"]),
-        Column("State", lambda p: p["state"]["state"].name, classes=lambda p: [p["state"]["state"].name.lower()]),
+        Column(
+            "State",
+            lambda p: p["state"]["state"].name,
+            classes=lambda p: [p["state"]["state"].name.lower()],
+        ),
         Column("PID", lambda p: p["state"]["pid"]),
         Column("Started", lambda p: human_timestamp(p["state"]["start_time"])),
         Column("Stopped", lambda p: human_timestamp(p["state"]["stop_time"])),
@@ -173,14 +185,32 @@ class ProcessTable(BaseProcessTable):
     def __init__(self, aiovisor):
         super().__init__(aiovisor, "main")
 
+    @property
+    def base_path(self):
+        return "/processes/table/main"
+
 
 class ProcessGroupTable(BaseProcessTable):
-
     cols = [
         Column("Name", lambda p: p["name"]),
-        Column("State", lambda p: p["state"]["state"].name, classes=lambda p: [p["state"]["state"].name.lower()]),
+        Column(
+            "State",
+            lambda p: p["state"]["state"].name,
+            classes=lambda p: [p["state"]["state"].name.lower()],
+        ),
         Column("Controls", render_process_buttons),
     ]
+
+    @property
+    def group(self):
+        return self.table_name
+
+    @property
+    def base_path(self):
+        return f"/processes/table/group/{self.group}"
+
+    def rows(self):
+        return self.aiovisor.group_processes(self.group)
 
 
 def human_bytes(num_bytes: int | None) -> str:
@@ -209,17 +239,15 @@ def value_to_text(value):
 async def index(request):
     aiovisor = request.app["aiovisor"]
     processes = ProcessTable(aiovisor)
-    return HTML(PAGE.format(title=aiovisor.config["main"]["name"], processes=processes))
+    db = ProcessGroupTable(aiovisor, "database")
+    card = f"""<div class="card"><div class="card-header">Database</div><div class="card-body">{db}</div></div>"""
+    return HTML(PAGE.format(title=aiovisor.config["main"]["name"], processes=processes, groups=card))
 
 
-@routes.get("/processes/table/{table_id}/events")
+@routes.get("/processes/table/main/events")
 async def processes_events(request):
     aiovisor = request.app["aiovisor"]
-    table_id = request.match_info["table_id"]
-    if table_id == "main":
-        table = ProcessTable(aiovisor)
-    else:
-        table = ProcessGroupTable(aiovisor, table_id)
+    table = ProcessTable(aiovisor)
     events = asyncio.Queue()
 
     def on_process_state_event(sender, old_state, new_state):
@@ -240,11 +268,39 @@ async def processes_events(request):
     return sse
 
 
+@routes.get("/processes/table/group/{group}/events")
+async def group_processes_events(request):
+    group = request.match_info["group"]
+    aiovisor = request.app["aiovisor"]
+    table = ProcessGroupTable(aiovisor, group)
+    events = asyncio.Queue()
+
+    def on_process_state_event(sender, old_state, new_state):
+        if sender.group == group:
+            events.put_nowait(sender)
+
+    state_event = signal("process_state")
+    state_event.connect(on_process_state_event)
+    try:
+        async with sse_response(request) as sse:
+            while sse.is_connected():
+                proc = await events.get()
+                text = table.render_row(proc)
+                await datastar_patch_elements(sse, text)
+    except ClientConnectionResetError:
+        log.info("Client closed connection")
+    finally:
+        state_event.disconnect(on_process_state_event)
+    return sse
+
+
 def process_action(f):
     @functools.wraps(f)
     async def wrapper(request):
         try:
-            await f(request, request.app["aiovisor"])
+            name = request.match_info["name"]
+            process = request.app["aiovisor"].process(name)
+            await f(request, process)
         except Exception as error:
             text = f'<span id="error">{error}</span>'
             return HTML(text, reason=str(error), status=200)
@@ -255,26 +311,27 @@ def process_action(f):
 
 @routes.post("/process/start/{name}")
 @process_action
-async def process_start(request, aiovisor):
-    name = request.match_info["name"]
-    process = aiovisor.process(name)
+async def process_start(request, process):
     await process.start()
 
 
 @routes.post("/process/stop/{name}")
 @process_action
-async def process_stop(request, aiovisor):
-    name = request.match_info["name"]
-    process = aiovisor.process(name)
+async def process_stop(request, process):
     await process.stop()
 
 
 @routes.post("/process/kill/{name}")
 @process_action
-async def process_kill(request, aiovisor):
+async def process_kill(request, process):
+    await process.kill()
+
+
+@routes.get("/process/detail/{name}")
+async def process_detail(request):
     name = request.match_info["name"]
     process = aiovisor.process(name)
-    await process.kill()
+    
 
 
 async def on_startup(app):
