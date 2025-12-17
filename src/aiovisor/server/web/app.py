@@ -9,16 +9,77 @@ from aiohttp_sse import sse_response
 from aiovisor.util import log, setup_event_loop, signal
 from aiovisor.server.web.api import create_app as create_api
 
+START = "&#x23F5;"
+RESTART = "&#x21BA;"
+PAUSE = "&#x23F8;"
+STOP = "&#x23F9;"
+DELETE = "&#x2672;"
+KILL = "&#x1F571;"
+LOGS = "&#x2399;"
+ATTACH = "&#x2328;"
+
+BUTTON = """<button data-on:click="@post('{post}')" {attrs}>{text}</button>"""
+NAVBTN = (
+    """<li><button class="{klass}" data-on:click="@get('{url}')">{name}</button></li>"""
+)
+
+PAGE = """\
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <title>{title}</title>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script type="module" src="static/datastar.js"></script>
+  <link rel="stylesheet" href="static/pico.min.css">
+  <link rel="stylesheet" href="static/style.css">
+</head>
+
+<body>
+  <nav id="navbar">
+    <ul><li><strong>{title}</strong></li></ul>
+    <ul>
+    {navitems}
+    </ul>
+  </nav>
+  <main id="main" class="container-fluid">
+  {page}
+  </main>
+  <div class="error"><span id="error"></span></div>
+</body>
+
+</html>
+"""
+
+DATASTAR_PATCH_ELEMENTS = "datastar-patch-elements"
+
 log = log.getChild("web.app")
 
 routes = web.RouteTableDef()
 
 
-def HTML(text, **kwargs):
-    return web.Response(text=text, content_type="text/html", **kwargs)
+def human_bytes(num_bytes: int | None) -> str:
+    if num_bytes is None:
+        return "---"
+    units = ["B", "KB", "MB", "GB", "TB", "PB"]
+    for unit in units:
+        if num_bytes < 1024:
+            return f"{num_bytes:.1f} {unit}"
+        num_bytes /= 1024
+
+    return f"{num_bytes:.1f} {units[-1]}"
 
 
-DATASTAR_PATCH_ELEMENTS = "datastar-patch-elements"
+def human_timestamp(value):
+    if value is None:
+        return "---"
+    return str(datetime.datetime.fromtimestamp(value))
+
+
+def value_to_text(value):
+    return "---" if value is None else str(value)
 
 
 def datastar_patch_elements(sse, elements: str, mode=None):
@@ -30,17 +91,8 @@ def datastar_patch_elements(sse, elements: str, mode=None):
     return sse.send("\n".join(lines), event=DATASTAR_PATCH_ELEMENTS)
 
 
-START = "&#x23F5;"
-RESTART = "&#x21BA;"
-PAUSE = "&#x23F8;"
-STOP = "&#x23F9;"
-DELETE = "&#x2672;"
-KILL = "&#x1F571;"
-LOGS = "&#x2399;"
-ATTACH = "&#x2328;"
-
-
-BUTTON = """<button data-on:click="@post('{post}')" {attrs}>{text}</button>"""
+def HTMLResponse(text, **kwargs):
+    return web.Response(text=text, content_type="text/html", **kwargs)
 
 
 def Button(text, post, disabled=False):
@@ -48,34 +100,50 @@ def Button(text, post, disabled=False):
     return BUTTON.format(text=text, post=post, attrs=" ".join(attrs))
 
 
-PAGE = """\
-<!DOCTYPE html>
-<html lang="en">
+def NavItem(klass, url, name):
+    return NAVBTN.format(klass=klass, url=url, name=name)
 
-<head>
-  <title>AIOVisor {title}</title>
-  <meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
-  <script type="module" src="static/datastar.js"></script>
-  <link rel="stylesheet" type="text/css" href="static/style.css">
-</head>
 
-<body style="margin: 0px; padding-top: 40px;">
-  <nav style="background-color: #aabbbb; position: fixed; width:100%; top: 0; padding: 10px 20px;">
-    AIOVisor {title}
-  </nav>
-  <div style="padding: 10px;">
-    {processes}
-  </div>
+class ProcessesPage:
+    name = "Processes"
 
-  <div style="padding: 10px;width:25%;" >
-    {groups}
-  </div>
+    def render(self, aiovisor):
+        table = ProcessTable(aiovisor)
+        return f"""<h1>Processes page</h1>{table}"""
 
-    <div class="error"><span id="error"></span></div>
-</body>
 
-</html>
-"""
+class GroupsPage:
+    name = "Groups"
+
+    def render(self, aiovisor):
+        groups = (
+            (group, ProcessGroupTable(aiovisor, group)) for group in aiovisor.groups
+        )
+        groups = "\n".join(f"""<h3>{group}</h3>{table}""" for group, table in groups)
+        return f"""<h1>Groups page</h1>{groups}"""
+
+
+PAGES = {
+    "/processes/page": ProcessesPage,
+    "/groups/page": GroupsPage,
+}
+
+
+def page_content(aiovisor, page):
+    name = aiovisor.config["main"]["name"]
+    title = f"AIOVisor {name}"
+    navitems = "\n".join(
+        NavItem("" if page.name == p.name else "secondary", url, p.name)
+        for url, p in PAGES.items()
+    )
+    return PAGE.format(title=title, navitems=navitems, page=page.render(aiovisor))
+
+
+def page_html(request):
+    aiovisor = request.app["aiovisor"]
+    page = PAGES.get(request.path, ProcessesPage)()
+    html = page_content(aiovisor, page)
+    return HTMLResponse(html)
 
 
 class Column:
@@ -100,7 +168,7 @@ class Column:
 
 def render_process_buttons(proc):
     name, state = proc["name"], proc["state"]["state"]
-    return "\n".join(
+    return "".join(
         (
             Button(START, f"/process/start/{name}", disabled=not state.is_startable),
             Button(STOP, f"/process/stop/{name}", disabled=not state.is_stoppable),
@@ -128,7 +196,7 @@ class BaseProcessTable:
 
     def iter_render_row(self, row):
         info = row.info()
-        yield f"""<tr id="{self.table_name}-{row.name}" class="">"""
+        yield f"""<tr id="{self.table_name}-{row.name}">"""
         yield from (col.render_cell(info) for col in self.cols)
         yield "</tr>"
 
@@ -144,20 +212,68 @@ class BaseProcessTable:
         yield "</tbody>"
 
     def iter_render_footer(self):
-        yield ""
+        yield "<tfoot><tr>"
+        yield from (col.render_header() for col in self.cols)
+        yield "</tr></tfoot>"
 
-    def iter_render(self, rows=None):
-        yield f"""<table data-init="@get('{self.base_path}/events')" class="processes">"""
+    def iter_render_content(self, rows=None):
         yield from self.iter_render_header()
         yield from self.iter_render_body(rows)
         yield from self.iter_render_footer()
+
+    def iter_render_table(self, content=None):
+        yield f"""<table id="{self.table_name}-table" data-init="@get('{self.base_path}/events')">"""
+        if content:
+            yield from content
         yield "</table>"
+
+    def iter_render(self, rows=None):
+        content = self.iter_render_content(rows)
+        yield from self.iter_render_table(content)
 
     def render_row(self, row):
         return "\n".join(self.iter_render_row(row))
 
     def __str__(self):
-        return "\n".join(self.iter_render())
+        return "\n".join(self.iter_render_table())
+
+    def filter(self, proc):
+        return True
+
+    async def stream(self, request):
+        events = asyncio.Queue()
+        global STREAMS
+        STREAMS += 1
+        log.warning(f"{self.base_path} stream: start ({STREAMS})")
+
+        def on_process_state_event(sender, old_state, new_state):
+            if self.filter(sender):
+                events.put_nowait(sender)
+
+        state_event = signal("process_state")
+        state_event.connect(on_process_state_event)
+        try:
+            async with sse_response(request) as sse:
+                try:
+                    await datastar_patch_elements(sse, "".join(self.iter_render()))
+                    while sse.is_connected():
+                        proc = await events.get()
+                        text = self.render_row(proc)
+                        await datastar_patch_elements(sse, text)
+                except ClientConnectionResetError:
+                    log.warning(f"{self.base_path} stream: client closed connection")
+                except Exception:
+                    log.exception("Unexpected")
+                finally:
+                    sse.stop_streaming()
+        finally:
+            STREAMS -= 1
+            log.warning(f"{self.base_path} stream: cleanup ({STREAMS})")
+            state_event.disconnect(on_process_state_event)
+        return sse
+
+
+STREAMS = 0
 
 
 class ProcessTable(BaseProcessTable):
@@ -183,11 +299,11 @@ class ProcessTable(BaseProcessTable):
     ]
 
     def __init__(self, aiovisor):
-        super().__init__(aiovisor, "main")
+        super().__init__(aiovisor, "master")
 
     @property
     def base_path(self):
-        return "/processes/table/main"
+        return "/processes/table/master"
 
 
 class ProcessGroupTable(BaseProcessTable):
@@ -207,91 +323,43 @@ class ProcessGroupTable(BaseProcessTable):
 
     @property
     def base_path(self):
-        return f"/processes/table/group/{self.group}"
+        return f"/groups/table/{self.group}"
 
     def rows(self):
         return self.aiovisor.group_processes(self.group)
 
-
-def human_bytes(num_bytes: int | None) -> str:
-    if num_bytes is None:
-        return "---"
-    units = ["B", "KB", "MB", "GB", "TB", "PB"]
-    for unit in units:
-        if num_bytes < 1024:
-            return f"{num_bytes:.1f} {unit}"
-        num_bytes /= 1024
-
-    return f"{num_bytes:.1f} {units[-1]}"
-
-
-def human_timestamp(value):
-    if value is None:
-        return "---"
-    return str(datetime.datetime.fromtimestamp(value))
-
-
-def value_to_text(value):
-    return "---" if value is None else str(value)
+    def filter(self, proc):
+        return proc.group == self.group
 
 
 @routes.get("/")
 async def index(request):
-    aiovisor = request.app["aiovisor"]
-    processes = ProcessTable(aiovisor)
-    db = ProcessGroupTable(aiovisor, "database")
-    card = f"""<div class="card"><div class="card-header">Database</div><div class="card-body">{db}</div></div>"""
-    return HTML(PAGE.format(title=aiovisor.config["main"]["name"], processes=processes, groups=card))
+    return page_html(request)
 
 
-@routes.get("/processes/table/main/events")
-async def processes_events(request):
+@routes.get("/processes/page")
+async def processes_page(request):
+    return page_html(request)
+
+
+@routes.get("/processes/table/master/events")
+async def processes_table_events(request):
     aiovisor = request.app["aiovisor"]
     table = ProcessTable(aiovisor)
-    events = asyncio.Queue()
-
-    def on_process_state_event(sender, old_state, new_state):
-        events.put_nowait(sender)
-
-    state_event = signal("process_state")
-    state_event.connect(on_process_state_event)
-    try:
-        async with sse_response(request) as sse:
-            while sse.is_connected():
-                proc = await events.get()
-                text = table.render_row(proc)
-                await datastar_patch_elements(sse, text)
-    except ClientConnectionResetError:
-        log.info("Client closed connection")
-    finally:
-        state_event.disconnect(on_process_state_event)
-    return sse
+    return await table.stream(request)
 
 
-@routes.get("/processes/table/group/{group}/events")
-async def group_processes_events(request):
+@routes.get("/groups/page")
+async def groups_page(request):
+    return page_html(request)
+
+
+@routes.get("/groups/table/{group}/events")
+async def groups_table_events(request):
     group = request.match_info["group"]
     aiovisor = request.app["aiovisor"]
     table = ProcessGroupTable(aiovisor, group)
-    events = asyncio.Queue()
-
-    def on_process_state_event(sender, old_state, new_state):
-        if sender.group == group:
-            events.put_nowait(sender)
-
-    state_event = signal("process_state")
-    state_event.connect(on_process_state_event)
-    try:
-        async with sse_response(request) as sse:
-            while sse.is_connected():
-                proc = await events.get()
-                text = table.render_row(proc)
-                await datastar_patch_elements(sse, text)
-    except ClientConnectionResetError:
-        log.info("Client closed connection")
-    finally:
-        state_event.disconnect(on_process_state_event)
-    return sse
+    return await table.stream(request)
 
 
 def process_action(f):
@@ -303,7 +371,7 @@ def process_action(f):
             await f(request, process)
         except Exception as error:
             text = f'<span id="error">{error}</span>'
-            return HTML(text, reason=str(error), status=200)
+            return HTMLResponse(text, reason=str(error), status=200)
         return web.Response(status=204)
 
     return wrapper
@@ -325,13 +393,6 @@ async def process_stop(request, process):
 @process_action
 async def process_kill(request, process):
     await process.kill()
-
-
-@routes.get("/process/detail/{name}")
-async def process_detail(request):
-    name = request.match_info["name"]
-    process = aiovisor.process(name)
-    
 
 
 async def on_startup(app):

@@ -14,6 +14,7 @@ log = logging.getLogger(__package__)
 is_posix = os.name == "posix"
 py_ver = sys.version_info[:2]
 
+
 class AIOVisorError(Exception):
     pass
 
@@ -32,7 +33,7 @@ def setup_posix_event_loop():
         child_watcher = asyncio.FastChildWatcher()
         log.info("Using FastChildWatcher")
     child_watcher.attach_loop(asyncio.get_running_loop())
-    
+
     asyncio.set_child_watcher(child_watcher)
 
 

@@ -1,4 +1,5 @@
 import enum
+import functools
 import time
 import asyncio
 import resource
@@ -76,11 +77,14 @@ STOPPABLE_STATES = {
 }
 
 
+OSProcess = functools.lru_cache(1024)(psutil.Process)
+
+
 def get_ps(pid):
     if psutil is None or pid is None:
         return {}
     try:
-        proc = psutil.Process(pid)
+        proc = OSProcess(pid)
         return {
             k: v._asdict() if isinstance(v, tuple) else v
             for k, v in proc.as_dict(PSUTIL_ATTRS).items()

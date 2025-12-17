@@ -4,4 +4,3 @@ programs = {
         "tags": ["web", "lab1"],
     }
 }
-

@@ -10,7 +10,6 @@ from .process import Process
 
 
 class State(enum.IntEnum):
-
     Stopped = 0
     Starting = 1
     Running = 2
@@ -81,7 +80,7 @@ class AIOVisor:
         return {
             proc for proc in self.procs.values() if proc.config.get("group") == name
         }
-    
+
     @functools.cached_property
     def process_groups(self):
         result = {}
@@ -89,3 +88,7 @@ class AIOVisor:
             group = result.setdefault(proc.config["group"], {})
             group[name] = proc
         return result
+
+    @functools.cached_property
+    def groups(self):
+        return {proc.config["group"] for proc in self.procs.values()}
