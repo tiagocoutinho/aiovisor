@@ -7,7 +7,6 @@ from aiohttp import ClientConnectionResetError, web
 from aiohttp_sse import sse_response
 
 from aiovisor.util import log, setup_event_loop, signal
-from aiovisor.server.web.api import create_app as create_api
 
 START = "&#x23F5;"
 RESTART = "&#x21BA;"
@@ -33,19 +32,17 @@ PAGE = """\
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <script type="module" src="static/datastar.js"></script>
-  <link rel="stylesheet" href="static/pico.min.css">
   <link rel="stylesheet" href="static/style.css">
 </head>
 
 <body>
-  <nav id="navbar">
-    <ul><li><strong>{title}</strong></li></ul>
-    <ul>
-    {navitems}
-    </ul>
+  <nav class="navbar">
+    <div class="navbar-container">
+      <a href="#" class="navbar-logo">{title}</a>
+    </div>
   </nav>
-  <main id="main" class="container-fluid">
-  {page}
+  <main>
+  {content}
   </main>
   <div class="error"><span id="error"></span></div>
 </body>
@@ -75,7 +72,8 @@ def human_bytes(num_bytes: int | None) -> str:
 def human_timestamp(value):
     if value is None:
         return "---"
-    return str(datetime.datetime.fromtimestamp(value))
+    dt = datetime.datetime.fromtimestamp(value)
+    return dt.isoformat(timespec="seconds", sep=" ")
 
 
 def value_to_text(value):
@@ -100,49 +98,32 @@ def Button(text, post, disabled=False):
     return BUTTON.format(text=text, post=post, attrs=" ".join(attrs))
 
 
-def NavItem(klass, url, name):
-    return NAVBTN.format(klass=klass, url=url, name=name)
-
-
 class ProcessesPage:
     name = "Processes"
 
-    def render(self, aiovisor):
-        table = ProcessTable(aiovisor)
-        return f"""<h1>Processes page</h1>{table}"""
+    def __init__(self, aiovisor):
+        self.aiovisor = aiovisor
+        self.title = aiovisor.config["main"]["name"]
 
+    def render_content(self):
+        return str(ProcessTable(self.aiovisor))
 
-class GroupsPage:
-    name = "Groups"
+    def render(self):
+        return PAGE.format(title=self.title, content=self.render_content())
 
-    def render(self, aiovisor):
-        groups = (
-            (group, ProcessGroupTable(aiovisor, group)) for group in aiovisor.groups
-        )
-        groups = "\n".join(f"""<h3>{group}</h3>{table}""" for group, table in groups)
-        return f"""<h1>Groups page</h1>{groups}"""
+    __str__ = render
 
 
 PAGES = {
     "/processes/page": ProcessesPage,
-    "/groups/page": GroupsPage,
 }
-
-
-def page_content(aiovisor, page):
-    name = aiovisor.config["main"]["name"]
-    title = f"AIOVisor {name}"
-    navitems = "\n".join(
-        NavItem("" if page.name == p.name else "secondary", url, p.name)
-        for url, p in PAGES.items()
-    )
-    return PAGE.format(title=title, navitems=navitems, page=page.render(aiovisor))
 
 
 def page_html(request):
     aiovisor = request.app["aiovisor"]
-    page = PAGES.get(request.path, ProcessesPage)()
-    html = page_content(aiovisor, page)
+    Page = PAGES.get(request.path, ProcessesPage)
+    page = Page(aiovisor)
+    html = str(page)
     return HTMLResponse(html)
 
 
@@ -177,14 +158,33 @@ def render_process_buttons(proc):
     )
 
 
-class BaseProcessTable:
-    def __init__(self, aiovisor, table_name):
+class ProcessTable:
+    cols = [
+        Column(
+            "State",
+            lambda p: p["state"]["state"].name,
+            classes=lambda p: [p["state"]["state"].name.lower()],
+        ),
+        Column("Name", lambda p: p["config"]["name"]),
+        Column("Group", lambda p: p["config"]["group"]),
+        Column("PID", lambda p: p["state"]["pid"]),
+        Column("Started", lambda p: human_timestamp(p["state"]["start_time"])),
+        Column("Stopped", lambda p: human_timestamp(p["state"]["stop_time"])),
+        Column(
+            "RSS",
+            lambda p: human_bytes(p["ps"].get("memory_full_info", {}).get("rss")),
+        ),
+        Column("Controls", render_process_buttons),
+        Column("Last<br/>return", lambda p: p["state"]["last_returncode"]),
+    ]
+
+    def __init__(self, aiovisor, table_name="root"):
         self.aiovisor = aiovisor
         self.table_name = table_name
 
     @property
     def base_path(self):
-        raise NotImplementedError
+        return f"/processes/table/{self.table_name}"
 
     def rows(self):
         return self.aiovisor.procs.values()
@@ -242,9 +242,7 @@ class BaseProcessTable:
 
     async def stream(self, request):
         events = asyncio.Queue()
-        global STREAMS
-        STREAMS += 1
-        log.warning(f"{self.base_path} stream: start ({STREAMS})")
+        log.info(f"{self.base_path} stream: start")
 
         def on_process_state_event(sender, old_state, new_state):
             if self.filter(sender):
@@ -254,82 +252,19 @@ class BaseProcessTable:
         state_event.connect(on_process_state_event)
         try:
             async with sse_response(request) as sse:
-                try:
-                    await datastar_patch_elements(sse, "".join(self.iter_render()))
-                    while sse.is_connected():
-                        proc = await events.get()
-                        text = self.render_row(proc)
-                        await datastar_patch_elements(sse, text)
-                except ClientConnectionResetError:
-                    log.warning(f"{self.base_path} stream: client closed connection")
-                except Exception:
-                    log.exception("Unexpected")
-                finally:
-                    sse.stop_streaming()
+                await datastar_patch_elements(sse, "".join(self.iter_render()))
+                while sse.is_connected():
+                    proc = await events.get()
+                    text = self.render_row(proc)
+                    await datastar_patch_elements(sse, text)
+        except ClientConnectionResetError:
+            log.warning(f"{self.base_path} stream: client closed connection")
+        except Exception:
+            log.exception("Unexpected")
         finally:
-            STREAMS -= 1
-            log.warning(f"{self.base_path} stream: cleanup ({STREAMS})")
+            log.info(f"{self.base_path} stream: cleanup")
             state_event.disconnect(on_process_state_event)
         return sse
-
-
-STREAMS = 0
-
-
-class ProcessTable(BaseProcessTable):
-    cols = [
-        Column("Name", lambda p: p["name"]),
-        Column(
-            "State",
-            lambda p: p["state"]["state"].name,
-            classes=lambda p: [p["state"]["state"].name.lower()],
-        ),
-        Column("PID", lambda p: p["state"]["pid"]),
-        Column("Started", lambda p: human_timestamp(p["state"]["start_time"])),
-        Column("Stopped", lambda p: human_timestamp(p["state"]["stop_time"])),
-        Column(
-            "RSS",
-            lambda p: human_bytes(p["ps"].get("memory_full_info", {}).get("rss")),
-        ),
-        Column("Command", lambda p: p["ps"].get("cmdline")),
-        Column("Process name", lambda p: p["ps"].get("name")),
-        Column("Controls", render_process_buttons),
-        Column("Last return code", lambda p: p["state"]["last_returncode"]),
-        Column("Last error", lambda p: p["state"]["last_error"]),
-    ]
-
-    def __init__(self, aiovisor):
-        super().__init__(aiovisor, "master")
-
-    @property
-    def base_path(self):
-        return "/processes/table/master"
-
-
-class ProcessGroupTable(BaseProcessTable):
-    cols = [
-        Column("Name", lambda p: p["name"]),
-        Column(
-            "State",
-            lambda p: p["state"]["state"].name,
-            classes=lambda p: [p["state"]["state"].name.lower()],
-        ),
-        Column("Controls", render_process_buttons),
-    ]
-
-    @property
-    def group(self):
-        return self.table_name
-
-    @property
-    def base_path(self):
-        return f"/groups/table/{self.group}"
-
-    def rows(self):
-        return self.aiovisor.group_processes(self.group)
-
-    def filter(self, proc):
-        return proc.group == self.group
 
 
 @routes.get("/")
@@ -342,23 +277,10 @@ async def processes_page(request):
     return page_html(request)
 
 
-@routes.get("/processes/table/master/events")
+@routes.get("/processes/table/root/events")
 async def processes_table_events(request):
     aiovisor = request.app["aiovisor"]
     table = ProcessTable(aiovisor)
-    return await table.stream(request)
-
-
-@routes.get("/groups/page")
-async def groups_page(request):
-    return page_html(request)
-
-
-@routes.get("/groups/table/{group}/events")
-async def groups_table_events(request):
-    group = request.match_info["group"]
-    aiovisor = request.app["aiovisor"]
-    table = ProcessGroupTable(aiovisor, group)
     return await table.stream(request)
 
 
@@ -409,12 +331,10 @@ async def web_app(aiovisor):
     app["aiovisor"] = aiovisor
     app.add_routes([web.static("/static", pathlib.Path(__file__).parent / "static")])
     app.add_routes(routes)
-    api = await create_api(aiovisor)
-    app.add_subapp("/api/", api)
     app.on_startup.append(on_startup)
     app.on_shutdown.append(on_shutdown)
     return app
 
 
-def run_app(aiovisor, config):
+def run(aiovisor, config):
     web.run_app(web_app(aiovisor), **config)

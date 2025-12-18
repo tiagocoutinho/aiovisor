@@ -85,7 +85,7 @@ def config_program(name, cfg):
         user=None,
         umask=-1 if is_posix else None,
         resources={},
-        group="main",
+        group="root",
         shell=False,
     )
     if is_posix:
@@ -112,6 +112,8 @@ def config_logging(cfg):
 
 
 def config_web(cfg):
+    if cfg is None:
+        return None
     result = dict()
     if "aiohttp" in cfg:
         result["aiohttp"] = dict()
@@ -131,7 +133,7 @@ def parse_raw_config(config):
     return dict(
         main=config_main(config.get("main", {})),
         programs=config_programs(config.get("programs", {})),
-        web=config_web(config.get("web", {})),
+        web=config_web(config.get("web")),
     )
 
 

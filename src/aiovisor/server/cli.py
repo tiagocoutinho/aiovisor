@@ -3,7 +3,6 @@ import argparse
 import logging.config
 
 from ..util import log
-from .web.app import run_app
 from .core import AIOVisor
 from .config import load_config
 
@@ -18,7 +17,9 @@ def run(config_file):
     config = load_config(config_file)
     prepare_logging(config)
     aiovisor = AIOVisor(config)
-    run_app(aiovisor, config["web"].get("aiohttp", {}))
+    if (web_cfg := config["web"]) is not None:
+        from .web.app import run as run_app
+        run_app(aiovisor, web_cfg.get("aiohttp", {}))
 
 
 def main(args=None):

@@ -246,6 +246,7 @@ class Process:
             return
 
         self.last_returncode = await self.proc.wait()
+        self.log.info(f"Finished with {self.last_returncode}")
         if self.state in {ProcessState.Stopping, ProcessState.Stopped}:
             return
         # Process finished by itself
@@ -271,6 +272,7 @@ class Process:
         if proc is None or proc.returncode is not None:
             return
         start_stop_time = time.monotonic()
+        self.log.info("Sending stop...")
         self.change_state(ProcessState.Stopping)
         if is_posix:
             proc.send_signal(self.config["stopsignal"])
@@ -287,6 +289,7 @@ class Process:
             )
             proc.kill()
         return_code = await wait_ended
+        self.log.info(f"Stopped with {self.last_returncode}")
         end_stop_time = time.monotonic()
         self.stop_time = time.time()
         self.change_state(ProcessState.Stopped)
