@@ -1,8 +1,8 @@
-
 :root {
   --navbar-height: 40px;
   --max-width: 1200px;
 }
+
 * {
   margin: 0;
   padding: 0;
@@ -15,15 +15,14 @@ body {
   min-height: 200vh;
 }
 
-/* Sticky Navbar Styles */
 .navbar {
-  position: sticky;     /* Key property for sticky behavior */
-  top: 0;               /* Sticks to the top of the viewport */
+  position: sticky;
+  top: 0;
   width: 100%;
   background-color: #333;
   color: white;
-  z-index: 1000;        
-  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.2); 
+  z-index: 1000;
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.6);
 }
 
 .navbar-container {
@@ -33,7 +32,7 @@ body {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  height: var(--navbar-height);
+  height: 40px;
 }
 
 .navbar-logo {
@@ -43,34 +42,10 @@ body {
   text-decoration: none;
 }
 
-.navbar-menu {
-  list-style: none;
-  display: flex;
-  gap: 20px;
-}
-
-.navbar-menu a {
-  color: white;
-  text-decoration: none;
-  font-weight: 500;
-  transition: color 0.3s ease;
-}
-
-.navbar-menu a:hover {
-  color: #ffd700; /* Gold hover effect */
-}
-
-/* Optional: Add background opacity or blur effect (modern look) */
-.navbar {
-  background-color: rgba(51, 51, 51, 0.95);
-  backdrop-filter: blur(10px); /* Works in modern browsers */
-}
-
 button {
-    padding: 4px 10px;
+  padding: 4px 10px;
 }
 
-/* Content styling (just for demo) */
 main {
   padding: 10px;
   max-width: var(--max-width);
@@ -82,11 +57,16 @@ th {
   text-align: center;
 }
 
+th.state {
+  min-width: 80px;
+}
+
 th.controls {
   min-width: 150px;
 }
 
-th.started, th.stopped {
+th.started,
+th.stopped {
   min-width: 180px;
 }
 
@@ -94,12 +74,13 @@ th.location {
   min-width: 150px;
 }
 
-td {
-    text-align: right;
+tr {
+  text-align: right;
+  padding: 2px;
 }
 
 td.controls {
-    text-align: center;
+  text-align: center;
 }
 
 td.state {

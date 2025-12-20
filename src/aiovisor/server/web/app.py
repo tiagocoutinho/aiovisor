@@ -192,7 +192,6 @@ class ProcessTable:
             lambda p: human_bytes(p["ps"].get("memory_full_info", {}).get("rss")),
         ),
         Column("Controls", render_process_buttons),
-        Column("Last<br/>return", lambda p: p["state"]["last_returncode"]),
     ]
 
     def __init__(self, aiovisor, table_name="root"):
