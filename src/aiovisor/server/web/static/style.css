@@ -79,6 +79,7 @@ main {
 
 th {
   min-width: 100px;
+  text-align: center;
 }
 
 th.controls {
@@ -87,6 +88,10 @@ th.controls {
 
 th.started, th.stopped {
   min-width: 180px;
+}
+
+th.location {
+  min-width: 150px;
 }
 
 td {
@@ -100,6 +105,7 @@ td.controls {
 td.state {
   text-align: center;
   color: white;
+  border-radius: 4px;
 }
 
 td.state.running {

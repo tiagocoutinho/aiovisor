@@ -3,9 +3,9 @@ import logging
 import os
 import sys
 
-from blinker import signal
+from blinker import signal, Signal
 
-__all__ = ["signal", "log", "is_posix"]
+__all__ = ["signal", "Signal", "log", "is_posix"]
 
 
 log = logging.getLogger(__package__)

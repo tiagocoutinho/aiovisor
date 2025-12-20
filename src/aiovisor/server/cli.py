@@ -19,7 +19,8 @@ def run(config_file):
     aiovisor = AIOVisor(config)
     if (web_cfg := config["web"]) is not None:
         from .web.app import run as run_app
-        run_app(aiovisor, web_cfg.get("aiohttp", {}))
+
+        run_app(aiovisor, web_cfg)
 
 
 def main(args=None):

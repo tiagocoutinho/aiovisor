@@ -11,7 +11,7 @@ try:
 except ModuleNotFoundError:
     psutil = None
 
-from ..util import is_posix, signal, log, AIOVisorError
+from ..util import is_posix, Signal, log, AIOVisorError
 
 
 PSUTIL_ATTRS = (
@@ -79,6 +79,8 @@ STOPPABLE_STATES = {
 
 OSProcess = functools.lru_cache(1024)(psutil.Process)
 
+info_changed = Signal()
+
 
 def get_ps(pid):
     if psutil is None or pid is None:
@@ -103,6 +105,8 @@ async def wait_for(aw, timeout):
 
 
 class Process:
+    state_changed = Signal()
+
     def __init__(self, name, config):
         self.name = name
         self.config = config
@@ -118,6 +122,10 @@ class Process:
         return self.config[name]
 
     @property
+    def full_name(self):
+        return f"{self.aiovisor}:{self.name}"
+
+    @property
     def is_running(self):
         if self.proc is None:
             return False
@@ -128,22 +136,22 @@ class Process:
         if self.is_running:
             return self.proc.pid
 
-    def ps(self):
-        return get_ps(self.pid)
-
     def info(self):
         return dict(
             name=self.name,
+            full_name=self.full_name,
             config=self.config,
+            aiovisor=self.aiovisor,
             state=dict(
                 state=self.state,
+                state_name=self.state.name,
                 start_time=self.start_time,
                 stop_time=self.stop_time,
                 last_returncode=self.last_returncode,
                 last_error=self.last_error,
                 pid=self.pid,
             ),
-            ps=self.ps(),
+            ps=get_ps(self.pid),
         )
 
     def _pre_exec(self):
@@ -186,14 +194,15 @@ class Process:
             self.log.error("Cannot start program: %r", error)
             self.last_error = str(error)
 
-    def change_state(self, state):
+    async def change_state(self, state):
         old_state = self.state
         if state == old_state:
             return
         self.state = state
         self.log.info("State changed from %s to %s", old_state.name, state.name)
-        sig = signal("process_state")
-        sig.send(self, old_state=old_state, new_state=state)
+        return await self.state_changed.send_async(
+            self, old_state=old_state, new_state=state
+        )
 
     async def start(self):
         if self.is_running:
@@ -206,11 +215,11 @@ class Process:
 
     async def _try_start(self, attempt, attempts):
         self.log.info("Starting (attempt %d of %d)", attempt, attempts)
-        self.change_state(ProcessState.Starting)
+        await self.change_state(ProcessState.Starting)
         if (proc := await self._create_process()) is None:
-            self.change_state(ProcessState.Fatal)
+            await self.change_state(ProcessState.Fatal)
             return
-        self.change_state(ProcessState.Starting)
+        await self.change_state(ProcessState.Starting)
         self.proc = proc
         startsecs = self.config["startsecs"]
         self.start_time = time.time()
@@ -220,18 +229,18 @@ class Process:
             self.last_returncode = self.proc.returncode
             if self.state == ProcessState.Stopping:
                 # by user command
-                self.change_state(ProcessState.Stopped)
+                await self.change_state(ProcessState.Stopped)
             elif attempt < attempts:
                 self.log.warning(
                     "Failed to start (attempt %d of %d)", attempt, attempts
                 )
-                self.change_state(ProcessState.Backoff)
+                await self.change_state(ProcessState.Backoff)
             else:
                 self.log.error("Give up start (attempt %d of %d)", attempt, attempts)
-                self.change_state(ProcessState.Fatal)
+                await self.change_state(ProcessState.Fatal)
         else:
             self.log.info("Successfull start")
-            self.change_state(ProcessState.Running)
+            await self.change_state(ProcessState.Running)
 
     async def _run(self):
         attempt, attempts = 0, self.config["startretries"] + 1
@@ -253,7 +262,7 @@ class Process:
         self.stop_time = time.time()
         dt = self.stop_time - self.start_time
         self.log.info("Process exited by itself after %g seconds", dt)
-        self.change_state(ProcessState.Exited)
+        await self.change_state(ProcessState.Exited)
 
     async def stop(self):
         if self.state == ProcessState.Stopped:
@@ -263,7 +272,7 @@ class Process:
                 f"{self.name!r} not in stoppable state (is {self.state.name})"
             )
         if self.state == ProcessState.Backoff:
-            self.change_state(ProcessState.Stopped)
+            await self.change_state(ProcessState.Stopped)
             return
         return await self._stop()
 
@@ -273,7 +282,7 @@ class Process:
             return
         start_stop_time = time.monotonic()
         self.log.info("Sending stop...")
-        self.change_state(ProcessState.Stopping)
+        await self.change_state(ProcessState.Stopping)
         if is_posix:
             proc.send_signal(self.config["stopsignal"])
         else:
@@ -292,7 +301,7 @@ class Process:
         self.log.info(f"Stopped with {self.last_returncode}")
         end_stop_time = time.monotonic()
         self.stop_time = time.time()
-        self.change_state(ProcessState.Stopped)
+        await self.change_state(ProcessState.Stopped)
         self.log.info("Stopped (took %g seconds)", end_stop_time - start_stop_time)
         return return_code
 
@@ -304,17 +313,22 @@ class Process:
                 f"{self.name!r} not in stoppable state (is {self.state.name})"
             )
         if self.state == ProcessState.Backoff:
-            self.change_state(ProcessState.Stopped)
+            await self.change_state(ProcessState.Stopped)
             return
         proc = self.proc
         if proc is None or proc.returncode is not None:
             return
         start_kill_time = time.monotonic()
-        self.change_state(ProcessState.Stopping)
+        await self.change_state(ProcessState.Stopping)
         proc.kill()
         return_code = await proc.wait()
         end_kill_time = time.monotonic()
         self.stop_time = time.time()
-        self.change_state(ProcessState.Stopped)
+        await self.change_state(ProcessState.Stopped)
         self.log.info("Killed (took %g seconds)", end_kill_time - start_kill_time)
         return return_code
+
+
+@Process.state_changed.connect
+async def process_state_event(sender: Process, old_state, new_state):
+    await info_changed.send_async(sender, info=sender.info())

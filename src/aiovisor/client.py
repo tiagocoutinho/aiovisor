@@ -1,11 +1,38 @@
 import json
 import aiohttp
+import functools
+
+
+@functools.cache
+def session():
+    return aiohttp.ClientSession()
+
+
+async def stream(client, path):
+    async with client.get(path, timeout=None) as response:
+        event = {}
+        async for line_in_bytes in response.content:
+            line = line_in_bytes.rstrip(b"\n").rstrip(b"\r").decode()
+            if line.startswith(": ping"):
+                event = None
+            elif line.startswith("event:"):
+                event["event"] = line.split(":", 1)[1].strip()
+            elif line.startswith("data:"):
+                event["data"] = json.loads(line.split(":", 1)[1])
+            elif not line:
+                if event is not None:
+                    yield event
+                event = {}
+            else:
+                print("ups:", line_in_bytes)
 
 
 class AIOVisor:
-    def __init__(self, base_url):
+    def __init__(self, base_url, name=None):
         self.base_url = base_url
-        self.client = aiohttp.ClientSession()
+        self.name = name
+        self.api = f"{base_url}/api"
+        self.client = session()
 
     async def __aenter__(self):
         return self
@@ -16,28 +43,32 @@ class AIOVisor:
     async def aclose(self):
         await self.client.aclose()
 
-    async def stream(self):
-        async with self.client.stream("GET", "/api/stream", timeout=None) as stream:
-            async for chunk in stream.aiter_bytes():
-                if chunk.startswith(b"data:"):
-                    yield json.loads(chunk[5:])
+    def stream(self):
+        return stream(self.client, f"{self.api}/events")
 
-    async def state(self):
-        response = await self.client.get(f"{self.base_url}/api/state")
+    async def info(self):
+        response = await self.client.get(f"{self.api}/info")
         return await response.json()
 
-    async def processes(self):
-        response = await self.client.get(f"{self.base_url}/api/processes")
+    async def processes_info(self):
+        response = await self.client.get(f"{self.api}/processes")
         return await response.json()
 
-    async def process_info(self, name):
-        response = await self.client.get(f"{self.base_url}/api/process/info/{name}")
+    async def process_info(self, full_name):
+        response = await self.client.get(f"{self.api}/process/info/{full_name}")
         return await response.json()
 
-    async def process_start(self, name):
-        response = await self.client.post(f"{self.base_url}/api/process/start/{name}")
-        return await response.json()
+    async def process_start(self, full_name):
+        response = await self.client.post(f"{self.api}/process/start/{full_name}")
+        response.raise_for_status()
+        assert response.status == 204
 
-    async def process_stop(self, name):
-        response = await self.client.post(f"{self.base_url}/api/process/stop/{name}")
-        return await response.json()
+    async def process_stop(self, full_name):
+        response = await self.client.post(f"{self.api}/process/stop/{full_name}")
+        response.raise_for_status()
+        assert response.status == 204
+
+    async def process_kill(self, full_name):
+        response = await self.client.post(f"{self.api}/process/kill/{full_name}")
+        response.raise_for_status()
+        assert response.status == 204

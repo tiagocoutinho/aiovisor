@@ -1,12 +1,16 @@
 import asyncio
 import datetime
+import json
 import functools
 import pathlib
+import weakref
 
-from aiohttp import ClientConnectionResetError, web
+from aiohttp import web
 from aiohttp_sse import sse_response
 
-from aiovisor.util import log, setup_event_loop, signal
+from aiovisor.server.core import remote_changed
+from aiovisor.server.process import ProcessState, info_changed
+from aiovisor.util import log, setup_event_loop
 
 START = "&#x23F5;"
 RESTART = "&#x21BA;"
@@ -52,7 +56,9 @@ PAGE = """\
 
 DATASTAR_PATCH_ELEMENTS = "datastar-patch-elements"
 
-log = log.getChild("web.app")
+log = log.getChild("web")
+
+clients = web.AppKey("clients", weakref.WeakSet)
 
 routes = web.RouteTableDef()
 
@@ -90,7 +96,14 @@ def datastar_patch_elements(sse, elements: str, mode=None):
 
 
 def HTMLResponse(text, **kwargs):
-    return web.Response(text=text, content_type="text/html", **kwargs)
+    kwargs["text"] = text
+    kwargs["content_type"] = "text/html"
+    return web.Response(**kwargs)
+
+
+def HTTP204(**kwargs):
+    kwargs["status"] = 204
+    return web.Response(**kwargs)
 
 
 def Button(text, post, disabled=False):
@@ -148,12 +161,15 @@ class Column:
 
 
 def render_process_buttons(proc):
-    name, state = proc["name"], proc["state"]["state"]
+    full_name = proc["full_name"]
+    state = ProcessState(proc["state"]["state"])
     return "".join(
         (
-            Button(START, f"/process/start/{name}", disabled=not state.is_startable),
-            Button(STOP, f"/process/stop/{name}", disabled=not state.is_stoppable),
-            Button(KILL, f"/process/kill/{name}", disabled=not state.is_stoppable),
+            Button(
+                START, f"/process/start/{full_name}", disabled=not state.is_startable
+            ),
+            Button(STOP, f"/process/stop/{full_name}", disabled=not state.is_stoppable),
+            Button(KILL, f"/process/kill/{full_name}", disabled=not state.is_stoppable),
         )
     )
 
@@ -162,11 +178,12 @@ class ProcessTable:
     cols = [
         Column(
             "State",
-            lambda p: p["state"]["state"].name,
-            classes=lambda p: [p["state"]["state"].name.lower()],
+            lambda p: p["state"]["state_name"],
+            classes=lambda p: [p["state"]["state_name"].lower()],
         ),
         Column("Name", lambda p: p["config"]["name"]),
         Column("Group", lambda p: p["config"]["group"]),
+        Column("Location", lambda p: p["config"]["aiovisor"]),
         Column("PID", lambda p: p["state"]["pid"]),
         Column("Started", lambda p: human_timestamp(p["state"]["start_time"])),
         Column("Stopped", lambda p: human_timestamp(p["state"]["stop_time"])),
@@ -186,8 +203,8 @@ class ProcessTable:
     def base_path(self):
         return f"/processes/table/{self.table_name}"
 
-    def rows(self):
-        return self.aiovisor.procs.values()
+    async def rows(self):
+        return await self.aiovisor.processes_info()
 
     def iter_render_header(self):
         yield "<thead><tr>"
@@ -195,31 +212,22 @@ class ProcessTable:
         yield "</tr></thead>"
 
     def iter_render_row(self, row):
-        info = row.info()
-        yield f"""<tr id="{self.table_name}-{row.name}">"""
-        yield from (col.render_cell(info) for col in self.cols)
+        yield f"""<tr id="{self.table_name}-{row["full_name"]}">"""
+        yield from (col.render_cell(row) for col in self.cols)
         yield "</tr>"
 
     def iter_render_rows(self, rows):
         for row in rows:
             yield from self.iter_render_row(row)
 
-    def iter_render_body(self, rows=None):
-        if rows is None:
-            rows = self.rows()
+    def iter_render_body(self, rows):
         yield f"""<tbody id="{self.table_name}-body">"""
         yield from self.iter_render_rows(rows)
         yield "</tbody>"
 
-    def iter_render_footer(self):
-        yield "<tfoot><tr>"
-        yield from (col.render_header() for col in self.cols)
-        yield "</tr></tfoot>"
-
-    def iter_render_content(self, rows=None):
+    def iter_render_content(self, rows):
         yield from self.iter_render_header()
         yield from self.iter_render_body(rows)
-        yield from self.iter_render_footer()
 
     def iter_render_table(self, content=None):
         yield f"""<table id="{self.table_name}-table" data-init="@get('{self.base_path}/events')">"""
@@ -227,43 +235,48 @@ class ProcessTable:
             yield from content
         yield "</table>"
 
-    def iter_render(self, rows=None):
+    def iter_render(self, rows):
         content = self.iter_render_content(rows)
         yield from self.iter_render_table(content)
 
     def render_row(self, row):
         return "\n".join(self.iter_render_row(row))
 
+    def render_rows(self, rows):
+        return "\n".join(self.iter_render_rows(rows))
+
     def __str__(self):
         return "\n".join(self.iter_render_table())
 
-    def filter(self, proc):
-        return True
-
     async def stream(self, request):
-        events = asyncio.Queue()
-        log.info(f"{self.base_path} stream: start")
+        log.info("%s stream: start", self.base_path)
+        finished = asyncio.Event()
+        request.app[clients].add(finished)
 
-        def on_process_state_event(sender, old_state, new_state):
-            if self.filter(sender):
-                events.put_nowait(sender)
+        @info_changed.connect
+        async def process_event(sender, info):
+            try:
+                text = self.render_row(info)
+                await datastar_patch_elements(sse, text)
+            except Exception:
+                log.warning(f"{self.base_path} stream: client closed connection")
+                finished.set()
 
-        state_event = signal("process_state")
-        state_event.connect(on_process_state_event)
-        try:
-            async with sse_response(request) as sse:
-                await datastar_patch_elements(sse, "".join(self.iter_render()))
-                while sse.is_connected():
-                    proc = await events.get()
-                    text = self.render_row(proc)
-                    await datastar_patch_elements(sse, text)
-        except ClientConnectionResetError:
-            log.warning(f"{self.base_path} stream: client closed connection")
-        except Exception:
-            log.exception("Unexpected")
-        finally:
-            log.info(f"{self.base_path} stream: cleanup")
-            state_event.disconnect(on_process_state_event)
+        @remote_changed.connect
+        async def remote_event(sender, info):
+            try:
+                rows = await self.aiovisor.processes_info()
+                await datastar_patch_elements(sse, "".join(self.iter_render(rows)))
+            except Exception:
+                pass
+
+        async with sse_response(request) as sse:
+            rows = await self.aiovisor.processes_info()
+            await datastar_patch_elements(sse, "".join(self.iter_render(rows)))
+            await finished.wait()
+
+        log.info("%s stream: stop", self.base_path)
+        request.app[clients].discard(finished)
         return sse
 
 
@@ -288,33 +301,94 @@ def process_action(f):
     @functools.wraps(f)
     async def wrapper(request):
         try:
-            name = request.match_info["name"]
-            process = request.app["aiovisor"].process(name)
-            await f(request, process)
+            full_name = request.match_info["full_name"]
+            await f(request, full_name)
         except Exception as error:
             text = f'<span id="error">{error}</span>'
             return HTMLResponse(text, reason=str(error), status=200)
-        return web.Response(status=204)
+        return HTTP204()
 
     return wrapper
 
 
-@routes.post("/process/start/{name}")
+@routes.post("/process/start/{full_name}")
 @process_action
-async def process_start(request, process):
-    await process.start()
+async def process_start(request, full_name):
+    aiovisor = request.app["aiovisor"]
+    await aiovisor.process_start(full_name)
 
 
-@routes.post("/process/stop/{name}")
+@routes.post("/process/stop/{full_name}")
 @process_action
-async def process_stop(request, process):
-    await process.stop()
+async def process_stop(request, full_name):
+    aiovisor = request.app["aiovisor"]
+    await aiovisor.process_stop(full_name)
 
 
-@routes.post("/process/kill/{name}")
+@routes.post("/process/kill/{full_name}")
 @process_action
-async def process_kill(request, process):
-    await process.kill()
+async def process_kill(request, full_name):
+    aiovisor = request.app["aiovisor"]
+    await aiovisor.process_kill(full_name)
+
+
+@routes.get("/api/info")
+async def api_info(request):
+    aiovisor = request.app["aiovisor"]
+    return web.json_response(aiovisor.info())
+
+
+@routes.get("/api/processes")
+async def api_processes(request):
+    aiovisor = request.app["aiovisor"]
+    return web.json_response(await aiovisor.processes_info())
+
+
+@routes.get("/api/events")
+async def api_processes_events(request):
+    peer = request.protocol.peername
+    log.info("API events stream: client connected %s", peer)
+    finished = asyncio.Event()
+    request.app[clients].add(finished)
+
+    @info_changed.connect
+    async def process_event(sender, info):
+        try:
+            await sse.send(json.dumps(info), event="process")
+        except Exception:
+            log.warning("API events stream: client closed connection %s", peer)
+            finished.set()
+
+    async with sse_response(request) as sse:
+        await finished.wait()
+
+    request.app[clients].discard(finished)
+    log.info("API events stream: finished for %s", peer)
+    return sse
+
+
+@routes.post("/api/process/start/{full_name}")
+async def api_process_start(request):
+    full_name = request.match_info["full_name"]
+    aiovisor = request.app["aiovisor"]
+    await aiovisor.process_start(full_name)
+    return HTTP204()
+
+
+@routes.post("/api/process/stop/{full_name}")
+async def api_process_stop(request):
+    full_name = request.match_info["full_name"]
+    aiovisor = request.app["aiovisor"]
+    await aiovisor.process_stop(full_name)
+    return HTTP204()
+
+
+@routes.post("/api/process/kill/{full_name}")
+async def api_process_kill(request):
+    full_name = request.match_info["full_name"]
+    aiovisor = request.app["aiovisor"]
+    await aiovisor.process_kill(full_name)
+    return HTTP204()
 
 
 async def on_startup(app):
@@ -322,6 +396,8 @@ async def on_startup(app):
 
 
 async def on_shutdown(app):
+    for client in app[clients]:
+        client.set()
     await app["aiovisor"].stop()
 
 
@@ -329,6 +405,7 @@ async def web_app(aiovisor):
     setup_event_loop()
     app = web.Application()
     app["aiovisor"] = aiovisor
+    app[clients] = weakref.WeakSet()
     app.add_routes([web.static("/static", pathlib.Path(__file__).parent / "static")])
     app.add_routes(routes)
     app.on_startup.append(on_startup)

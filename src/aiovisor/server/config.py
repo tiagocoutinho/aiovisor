@@ -72,7 +72,7 @@ def load_config_raw(filename):
         return load(fobj)
 
 
-def config_program(name, cfg):
+def config_program(name, cfg, aiovisor):
     result = dict(
         name=name,
         environment=None,
@@ -87,6 +87,7 @@ def config_program(name, cfg):
         resources={},
         group="root",
         shell=False,
+        aiovisor=aiovisor,
     )
     if is_posix:
         import signal
@@ -101,8 +102,8 @@ def config_program(name, cfg):
     return result
 
 
-def config_programs(cfg):
-    return {name: config_program(name, pcfg) for name, pcfg in cfg.items()}
+def config_programs(cfg, aiovisor):
+    return {name: config_program(name, pcfg, aiovisor) for name, pcfg in cfg.items()}
 
 
 def config_logging(cfg):
@@ -114,11 +115,7 @@ def config_logging(cfg):
 def config_web(cfg):
     if cfg is None:
         return None
-    result = dict()
-    if "aiohttp" in cfg:
-        result["aiohttp"] = dict()
-        result["aiohttp"].update(cfg["aiohttp"])
-    return result
+    return {"port": 8080, "host": "localhost", **cfg}
 
 
 def config_main(cfg):
@@ -129,11 +126,18 @@ def config_main(cfg):
     return result
 
 
+def config_remotes(cfg):
+    return cfg
+
+
 def parse_raw_config(config):
+    main = config_main(config.get("main", {}))
+    name = main["name"]
     return dict(
-        main=config_main(config.get("main", {})),
-        programs=config_programs(config.get("programs", {})),
+        main=main,
+        programs=config_programs(config.get("programs", {}), name),
         web=config_web(config.get("web")),
+        aiovisor=config_remotes(config.get("aiovisor", {})),
     )
 
 
