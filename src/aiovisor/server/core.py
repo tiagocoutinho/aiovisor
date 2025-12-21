@@ -123,11 +123,9 @@ class AIOVisor:
         remote, name = full_name.split(":", 1)
         if remote == self.name:
             return await self.process(name).start()
-        remote_name = self.remote_procs.get(full_name)
-        if remote_name:
-            aiovisor = self.remote_map.get(remote_name)
-            if aiovisor:
-                return await aiovisor.process_start(full_name)
+        aiovisor = self.remote_map.get(remote)
+        if aiovisor:
+            return await aiovisor.process_start(full_name)
 
     async def process_stop(self, full_name):
         remote, name = full_name.split(":", 1)
