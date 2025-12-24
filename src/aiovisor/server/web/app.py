@@ -119,35 +119,6 @@ async def monitor(sse, event, interval=1):
     event.set()
 
 
-class ProcessesPage:
-    name = "Processes"
-
-    def __init__(self, aiovisor):
-        self.aiovisor = aiovisor
-        self.title = aiovisor.config["main"]["name"]
-
-    def render_content(self):
-        return str(ProcessTable(self.aiovisor))
-
-    def render(self):
-        return PAGE.format(title=self.title, content=self.render_content())
-
-    __str__ = render
-
-
-PAGES = {
-    "/processes/page": ProcessesPage,
-}
-
-
-def page_html(request):
-    aiovisor = request.app[supervisor]
-    Page = PAGES.get(request.path, ProcessesPage)
-    page = Page(aiovisor)
-    html = str(page)
-    return HTMLResponse(html)
-
-
 class Column:
     def __init__(self, name, getter, classes=None):
         self.name = name
@@ -236,10 +207,9 @@ class ProcessTable:
         yield from self.iter_render_header()
         yield from self.iter_render_body(rows)
 
-    def iter_render_table(self, content=None):
+    def iter_render_table(self, content=()):
         yield f"""<table id="{self.table_name}-table" data-init="@get('{self.base_path}/events')">"""
-        if content:
-            yield from content
+        yield from content
         yield "</table>"
 
     def iter_render(self, rows):
@@ -291,12 +261,11 @@ class ProcessTable:
 
 @routes.get("/")
 async def index(request):
-    return page_html(request)
-
-
-@routes.get("/processes/page")
-async def processes_page(request):
-    return page_html(request)
+    aiovisor = request.app[supervisor]
+    title = aiovisor.config["main"]["name"]
+    content = str(ProcessTable(aiovisor))
+    html = PAGE.format(title=title, content=content)
+    return HTMLResponse(html)
 
 
 @routes.get("/processes/table/root/events")
