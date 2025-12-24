@@ -8,7 +8,7 @@ import weakref
 from aiohttp import web
 from aiohttp_sse import sse_response
 
-from aiovisor.server.core import remote_changed
+from aiovisor.server.core import AIOVisor, remote_changed
 from aiovisor.server.process import ProcessState, info_changed
 from aiovisor.util import log, setup_event_loop
 
@@ -35,7 +35,7 @@ PAGE = """\
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <script type="module" src="static/datastar.js"></script>
+  <script type="module" src="static/datastar.js" defer></script>
   <link rel="stylesheet" href="static/style.css">
 </head>
 
@@ -59,6 +59,7 @@ DATASTAR_PATCH_ELEMENTS = "datastar-patch-elements"
 log = log.getChild("web")
 
 clients = web.AppKey("clients", weakref.WeakSet)
+supervisor = web.AppKey("supervisor", AIOVisor)
 
 routes = web.RouteTableDef()
 
@@ -111,6 +112,13 @@ def Button(text, post, disabled=False):
     return BUTTON.format(text=text, post=post, attrs=" ".join(attrs))
 
 
+async def monitor(sse, event, interval=1):
+    while sse.is_connected():
+        await asyncio.sleep(interval)
+    log.warning("client disconnected")
+    event.set()
+
+
 class ProcessesPage:
     name = "Processes"
 
@@ -133,7 +141,7 @@ PAGES = {
 
 
 def page_html(request):
-    aiovisor = request.app["aiovisor"]
+    aiovisor = request.app[supervisor]
     Page = PAGES.get(request.path, ProcessesPage)
     page = Page(aiovisor)
     html = str(page)
@@ -248,9 +256,10 @@ class ProcessTable:
         return "\n".join(self.iter_render_table())
 
     async def stream(self, request):
-        log.info("%s stream: start", self.base_path)
+        clis = request.app[clients]
+        log.info("%s stream: start (%s)", self.base_path, len(clis))
         finished = asyncio.Event()
-        request.app[clients].add(finished)
+        clis.add(finished)
 
         @info_changed.connect
         async def process_event(sender, info):
@@ -270,12 +279,13 @@ class ProcessTable:
                 pass
 
         async with sse_response(request) as sse:
+            asyncio.create_task(monitor(sse, finished))
             rows = await self.aiovisor.processes_info()
             await datastar_patch_elements(sse, "".join(self.iter_render(rows)))
             await finished.wait()
 
-        log.info("%s stream: stop", self.base_path)
-        request.app[clients].discard(finished)
+        clis.discard(finished)
+        log.info("%s stream: stop (%s)", self.base_path, len(clis))
         return sse
 
 
@@ -291,7 +301,7 @@ async def processes_page(request):
 
 @routes.get("/processes/table/root/events")
 async def processes_table_events(request):
-    aiovisor = request.app["aiovisor"]
+    aiovisor = request.app[supervisor]
     table = ProcessTable(aiovisor)
     return await table.stream(request)
 
@@ -313,33 +323,33 @@ def process_action(f):
 @routes.post("/process/start/{full_name}")
 @process_action
 async def process_start(request, full_name):
-    aiovisor = request.app["aiovisor"]
+    aiovisor = request.app[supervisor]
     await aiovisor.process_start(full_name)
 
 
 @routes.post("/process/stop/{full_name}")
 @process_action
 async def process_stop(request, full_name):
-    aiovisor = request.app["aiovisor"]
+    aiovisor = request.app[supervisor]
     await aiovisor.process_stop(full_name)
 
 
 @routes.post("/process/kill/{full_name}")
 @process_action
 async def process_kill(request, full_name):
-    aiovisor = request.app["aiovisor"]
+    aiovisor = request.app[supervisor]
     await aiovisor.process_kill(full_name)
 
 
 @routes.get("/api/info")
 async def api_info(request):
-    aiovisor = request.app["aiovisor"]
+    aiovisor = request.app[supervisor]
     return web.json_response(aiovisor.info())
 
 
 @routes.get("/api/processes")
 async def api_processes(request):
-    aiovisor = request.app["aiovisor"]
+    aiovisor = request.app[supervisor]
     return web.json_response(await aiovisor.processes_info())
 
 
@@ -359,6 +369,7 @@ async def api_processes_events(request):
             finished.set()
 
     async with sse_response(request) as sse:
+        asyncio.create_task(monitor(sse, finished))
         await finished.wait()
 
     request.app[clients].discard(finished)
@@ -369,7 +380,7 @@ async def api_processes_events(request):
 @routes.post("/api/process/start/{full_name}")
 async def api_process_start(request):
     full_name = request.match_info["full_name"]
-    aiovisor = request.app["aiovisor"]
+    aiovisor = request.app[supervisor]
     await aiovisor.process_start(full_name)
     return HTTP204()
 
@@ -377,7 +388,7 @@ async def api_process_start(request):
 @routes.post("/api/process/stop/{full_name}")
 async def api_process_stop(request):
     full_name = request.match_info["full_name"]
-    aiovisor = request.app["aiovisor"]
+    aiovisor = request.app[supervisor]
     await aiovisor.process_stop(full_name)
     return HTTP204()
 
@@ -385,25 +396,25 @@ async def api_process_stop(request):
 @routes.post("/api/process/kill/{full_name}")
 async def api_process_kill(request):
     full_name = request.match_info["full_name"]
-    aiovisor = request.app["aiovisor"]
+    aiovisor = request.app[supervisor]
     await aiovisor.process_kill(full_name)
     return HTTP204()
 
 
 async def on_startup(app):
-    await app["aiovisor"].start()
+    await app[supervisor].start()
 
 
 async def on_shutdown(app):
     for client in app[clients]:
         client.set()
-    await app["aiovisor"].stop()
+    await app[supervisor].stop()
 
 
 async def web_app(aiovisor):
     setup_event_loop()
     app = web.Application()
-    app["aiovisor"] = aiovisor
+    app[supervisor] = aiovisor
     app[clients] = weakref.WeakSet()
     app.add_routes([web.static("/static", pathlib.Path(__file__).parent / "static")])
     app.add_routes(routes)

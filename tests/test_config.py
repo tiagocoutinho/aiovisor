@@ -23,7 +23,7 @@ C1_PARSED = {
         "uname": platform.uname(),
         "logging": dict(config.DEFAULT_LOG_CONFIG),
     },
-    "web": {},
+    "web": None,
     "programs": {
         "web-server-lab1": {
             "name": "web-server-lab1",

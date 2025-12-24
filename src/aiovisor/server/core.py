@@ -35,7 +35,7 @@ async def remote_task(remote):
             await remote_changed.send_async(remote, info=info)
             await remote_stream(remote)
         except Exception as error:
-            log.warning("Remote error: %r", error)
+            log.warning("Remote error: %s", error)
             await asyncio.sleep(5)
 
 
@@ -51,16 +51,6 @@ class AIOVisor:
         self.local_procs = {}
         self.remote_map = {}
         remote_changed.connect(self._update_remotes)
-
-    async def __aenter__(self):
-        if self.state is State.Stopped:
-            await self.start()
-        return self
-
-    async def __aexit__(self, exc_type, exc_value, tb):
-        if self.state in {State.Stopping, State.Stopped}:
-            return
-        await self.stop()
 
     async def _update_remotes(self, sender, info):
         self.remote_map[info["name"]] = sender
