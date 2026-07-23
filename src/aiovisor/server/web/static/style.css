@@ -106,9 +106,12 @@ td.state.stopped {
 }
 
 td.state.exited {
-  background-color: darkgray;
+  background-color: black;
 }
 
+td.state.paused {
+  background-color: darkgray;
+}
 
 td.state.backoff {
   background-color: darkgrey;

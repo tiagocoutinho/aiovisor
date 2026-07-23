@@ -1,5 +1,6 @@
 import enum
 import functools
+import os
 import time
 import asyncio
 import resource
@@ -37,6 +38,7 @@ class ProcessState(enum.IntEnum):
     Stopping = 4
     Exited = 5
     Fatal = 6
+    Paused = 7
     Unknown = 1000
 
     @property
@@ -62,7 +64,7 @@ STOPPED_STATES = {
     ProcessState.Fatal,
     ProcessState.Unknown,
 }
-RUNNING_STATES = {ProcessState.Starting, ProcessState.Running, ProcessState.Backoff}
+RUNNING_STATES = {ProcessState.Starting, ProcessState.Running, ProcessState.Paused}
 STARTABLE_STATES = {
     ProcessState.Stopped,
     ProcessState.Exited,
@@ -72,7 +74,7 @@ STARTABLE_STATES = {
 STOPPABLE_STATES = {
     ProcessState.Starting,
     ProcessState.Running,
-    ProcessState.Backoff,
+    ProcessState.Paused,
     ProcessState.Unknown,
 }
 
@@ -117,6 +119,8 @@ class Process:
         self.proc = None
         self.last_error = None
         self.last_returncode = None
+        self._attempt = 0
+        self._start_task = None
 
     def __getattr__(self, name):
         return self.config[name]
@@ -204,6 +208,36 @@ class Process:
             self, old_state=old_state, new_state=state
         )
 
+    async def update(self, info):
+        if info.si_code == os.CLD_EXITED:
+            self.stop_time = time.time()
+            exit_code = os.waitstatus_to_exitcode(info.si_status)
+            self.last_returncode = exit_code
+            self.log.info(f"Finished with {exit_code} ({info.si_status})")
+            if self.state == ProcessState.Starting:
+                if self._start_task:
+                    self._start_task.cancel()
+                    self._start_task = None
+                if self._attempt < self.config["startretries"] + 1:
+                    self._start_task = asyncio.create_task(self._start())
+                    return
+                else:
+                    state = ProcessState.Backoff
+            else:
+                state = ProcessState.Exited
+            self.proc = None
+        elif info.si_code == os.CLD_KILLED:
+            self.stop_time = time.time()
+            sig = info.si_status
+            self.log.info(f"Killed by {sig}")
+            self.proc = None
+            state = ProcessState.Stopped
+        elif info.si_code == os.CLD_STOPPED:
+            state = ProcessState.Paused
+        elif info.si_code == os.CLD_CONTINUED:
+            state = ProcessState.Running
+        await self.change_state(state)
+
     async def start(self):
         if self.is_running:
             raise AIOVisorError(f"{self.name!r} already running!")
@@ -211,58 +245,30 @@ class Process:
             raise AIOVisorError(
                 f"{self.name!r} not in startable state (is {self.state.name})"
             )
-        asyncio.create_task(self._run(), name=self.name + "-loop")
+        self._attempt = 0
+        self._start_task = asyncio.create_task(self._start())
 
-    async def _try_start(self, attempt, attempts):
+    async def _start(self):
+        attempts = self.config["startretries"] + 1
+        if self._attempt == attempts:
+            self.change_state(ProcessState.Backoff)
+        if self._attempt:
+            await asyncio.sleep(self._attempt)
+        self._attempt += 1
+        attempt = self._attempt
         self.log.info("Starting (attempt %d of %d)", attempt, attempts)
         await self.change_state(ProcessState.Starting)
         if (proc := await self._create_process()) is None:
             await self.change_state(ProcessState.Fatal)
             return
-        await self.change_state(ProcessState.Starting)
         self.proc = proc
-        startsecs = self.config["startsecs"]
         self.start_time = time.time()
-        done = await wait_for(self.proc.wait(), timeout=startsecs)
-        if done:
-            # process was stopped before reached running
-            self.last_returncode = self.proc.returncode
-            if self.state == ProcessState.Stopping:
-                # by user command
-                await self.change_state(ProcessState.Stopped)
-            elif attempt < attempts:
-                self.log.warning(
-                    "Failed to start (attempt %d of %d)", attempt, attempts
-                )
-                await self.change_state(ProcessState.Backoff)
-            else:
-                self.log.error("Give up start (attempt %d of %d)", attempt, attempts)
-                await self.change_state(ProcessState.Fatal)
-        else:
-            self.log.info("Successfull start")
-            await self.change_state(ProcessState.Running)
-
-    async def _run(self):
-        attempt, attempts = 0, self.config["startretries"] + 1
-        while attempt < attempts:
-            attempt += 1
-            await self._try_start(attempt, attempts)
-            if self.state != ProcessState.Backoff:
-                break
-            await asyncio.sleep(attempt)
-
-        if self.state != ProcessState.Running:
-            return
-
-        self.last_returncode = await self.proc.wait()
-        self.log.info(f"Finished with {self.last_returncode}")
-        if self.state in {ProcessState.Stopping, ProcessState.Stopped}:
-            return
-        # Process finished by itself
-        self.stop_time = time.time()
-        dt = self.stop_time - self.start_time
-        self.log.info("Process exited by itself after %g seconds", dt)
-        await self.change_state(ProcessState.Exited)
+        await self.change_state(ProcessState.Starting)
+        if startsecs := self.config["startsecs"]:
+            await asyncio.sleep(startsecs)
+        self._start_task = None
+        self.log.info("Successfull start")
+        await self.change_state(ProcessState.Running)
 
     async def stop(self):
         if self.state == ProcessState.Stopped:
@@ -282,28 +288,28 @@ class Process:
             return
         start_stop_time = time.monotonic()
         self.log.info("Sending stop...")
+        if self._start_task:
+            self._start_task.cancel()
+            self._start_task = None
         await self.change_state(ProcessState.Stopping)
         if is_posix:
             proc.send_signal(self.config["stopsignal"])
         else:
             proc.terminate()
-        wait_ended = asyncio.create_task(proc.wait())
-        stopwaitsecs = self.config["stopwaitsecs"]
-        done, _ = await asyncio.wait(
-            (wait_ended,), timeout=stopwaitsecs, return_when=asyncio.FIRST_COMPLETED
-        )
-        if not done:
-            self.log.warning(
-                "Refused to stop in %g seconds. Going in for the kill", stopwaitsecs
-            )
-            proc.kill()
-        return_code = await wait_ended
-        self.log.info(f"Stopped with {self.last_returncode}")
-        end_stop_time = time.monotonic()
-        self.stop_time = time.time()
-        await self.change_state(ProcessState.Stopped)
-        self.log.info("Stopped (took %g seconds)", end_stop_time - start_stop_time)
-        return return_code
+
+        event = asyncio.Event()
+        async def on_change(p, old_state, new_state):
+            event.set()
+        self.state_changed.connect(on_change, sender=self)
+        timeout = self.config["stopwaitsecs"]
+        try:
+            await asyncio.wait_for(event.wait(), timeout=timeout)
+        except TimeoutError:
+            self.log.warning("Refused to stop in %g seconds. Going in for the kill", timeout)
+            await self._kill()
+        else:
+            end_stop_time = time.monotonic()
+            self.log.info("Stopped (took %g seconds)", end_stop_time - start_stop_time)
 
     async def kill(self):
         if self.state == ProcessState.Stopped:
@@ -312,21 +318,22 @@ class Process:
             raise AIOVisorError(
                 f"{self.name!r} not in stoppable state (is {self.state.name})"
             )
+        await self._kill()
+
+    async def _kill(self):
         if self.state == ProcessState.Backoff:
             await self.change_state(ProcessState.Stopped)
             return
         proc = self.proc
         if proc is None or proc.returncode is not None:
             return
-        start_kill_time = time.monotonic()
+        if self._start_task:
+            self._start_task.cancel()
+            self._start_task = None
         await self.change_state(ProcessState.Stopping)
         proc.kill()
-        return_code = await proc.wait()
-        end_kill_time = time.monotonic()
-        self.stop_time = time.time()
-        await self.change_state(ProcessState.Stopped)
-        self.log.info("Killed (took %g seconds)", end_kill_time - start_kill_time)
-        return return_code
+        
+        self.log.info("Killed")
 
 
 @Process.state_changed.connect

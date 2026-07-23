@@ -1,12 +1,15 @@
+import contextlib
 import functools
 import os
 import enum
 import time
+import signal
 import socket
 import asyncio
 
 from ..client import AIOVisor as Client
-from ..util import log, signal, Signal
+from ..util import log
+from .. import util
 from . import process
 
 
@@ -17,7 +20,7 @@ class State(enum.IntEnum):
     Stopping = 3
 
 
-remote_changed = Signal()
+remote_changed = util.Signal()
 
 
 async def remote_stream(remote):
@@ -55,6 +58,14 @@ class AIOVisor:
     async def _update_remotes(self, sender, info):
         self.remote_map[info["name"]] = sender
 
+    def _on_child_changed(self):
+        with contextlib.suppress(ChildProcessError):
+            while info := os.waitid(os.P_ALL, 0, os.WCONTINUED | os.WEXITED | os.WSTOPPED | os.WNOHANG):
+                for proc in self.local_procs.values():
+                    if proc.pid == info.si_pid:
+                        asyncio.create_task(proc.update(info))
+                        break
+
     def info(self):
         return dict(
             self.config["main"],
@@ -73,6 +84,9 @@ class AIOVisor:
             for name, cfg in programs.items()
             if cfg["autostart"]
         }
+        loop = asyncio.get_event_loop()
+        loop.add_signal_handler(signal.SIGCHLD, self._on_child_changed)
+
         starts = (proc.start() for proc in self.local_procs.values())
         await asyncio.gather(*starts)
         for remote in self.remotes.values():
@@ -86,6 +100,7 @@ class AIOVisor:
             remote.task.cancel()
         remote_closes = (remote.client.close() for remote in self.remotes.values())
         await asyncio.gather(*local_stops, *remote_closes)
+        asyncio.get_event_loop().remove_signal_handler(signal.SIGCHLD)
         await self.change_state(State.Stopped)
 
     async def change_state(self, state):
@@ -94,7 +109,7 @@ class AIOVisor:
             return
         self.state = state
         self.log.info("State changed from %s to %s", old_state.name, state.name)
-        sig = signal("server_state")
+        sig = util.signal("server_state")
         return await sig.send_async(self, old_state=old_state, new_state=state)
 
     def process(self, name):
