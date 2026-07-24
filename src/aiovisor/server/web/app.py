@@ -59,7 +59,7 @@ PAGE = """\
             <button class="control" data-on:click="@post('/processes/signal/USR2', {{contentType: 'json'}})" title="Send USR2 signal to selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x1F465;</button>
           </div>
           <div>
-            <input id="processes-table" type="search" data-bind:search placeholder="Filter by name or state" />
+            <input id="processes-table-filter" type="search" data-bind:search placeholder="Filter by name or state" />
           </div>
         </div>
       </caption>
@@ -148,6 +148,7 @@ TABLE_HEAD = """\
     <input data-bind="checkall" type="checkbox" data-on:change="@setAll($checkall, {{ include: /^processes\./ }})"/>
   </th>
 {columns}
+  <th scope="col" class="controls">Controls</th>
 </tr></thead>"""
 
 TABLE_HEAD_CELL = """\
@@ -165,7 +166,6 @@ TABLE_COLUMNS = (
     ("started", "Started"),
     ("stopped", "Stopped"),
     ("returncode", "Last return"),
-    ("controls", "Controls"),
 )
 
 TABLE_ROW = """\
@@ -175,7 +175,7 @@ TABLE_ROW = """\
   <td class="name">{name}</td>
   <td class="group">{config[group]}</td>
   <td class="location">{config[aiovisor]}</td>
-  <td class="pid">{state[pid]}</td>
+  <td class="pid">{pid}</td>
   <td class="started" data-text="{start_time}"></td>
   <td class="stopped" data-text="{stop_time}"></td>
   <td class="returncode">{state[last_return]}</td>
@@ -251,11 +251,27 @@ def render_processes_table_row(proc):
         can_kill=can_kill,
         start_time=start_time_js,
         stop_time=stop_time_js,
+        pid=proc["state"]["pid"] or "---",
         **proc,
     )
 
 
 def render_processes_table_body(procs_info, sort, order):
+    reverse = order == "d"
+    if sort == "location":
+        sort = "aiovisor"
+    key = lambda info: info["config"][sort]
+    if sort == "state":
+        key = lambda info: info["state"]["state_name"]
+    elif sort == "pid":
+        key = lambda info: info["state"]["pid"] or 0
+    elif sort == "started":
+        key = lambda info: info["state"]["start_time"] or 0
+    elif sort == "stopped":
+        key = lambda info: info["state"]["stop_time"] or 0
+    elif sort == "returncode":
+        key = lambda info: info["state"]["last_return"]
+    procs_info = sorted(procs_info, key=key, reverse=reverse)
     rows = "".join(render_processes_table_row(proc_info) for proc_info in procs_info)
     return TABLE_BODY.format(rows=rows)
 
@@ -267,7 +283,7 @@ def render_processes_table(procs_info, sort, order):
 
 
 @routes.get("/processes/table/stream")
-async def processes_table_events(request):
+async def processes_table_stream(request):
     aiovisor = request.app[supervisor]
 
     log.info("processes table stream: start (%s)", len(request.app[clients]))
@@ -305,54 +321,71 @@ async def processes_table_events(request):
     return sse
 
 
-def process_action(f):
-    @functools.wraps(f)
-    async def wrapper(request):
-        try:
-            full_name = request.match_info["full_name"]
-            await f(request, full_name)
-        except Exception as error:
-            text = f'<span id="error">{error}</span>'
-            return HTMLResponse(text, reason=str(error), status=200)
-        return HTTP204()
-
-    return wrapper
-
-
-@routes.post("/process/start/{full_name}")
-@process_action
-async def process_start(request, full_name):
+@routes.get("/processes/table/content")
+async def processes_table_content(request):
     aiovisor = request.app[supervisor]
-    await aiovisor.process_start(full_name)
+    sort_by = request.query.get("sort", "name")
+    order = request.query.get("order", "a")
+    procs_info = await aiovisor.processes_info()
+    html = render_processes_table(procs_info, sort_by, order)
+    return HTMLResponse(html)
 
 
-@routes.post("/processes/start")
-async def processes_start(request):
-    payload = await request.json()
-    names = [key for key, value in payload["processes"].items() if value]
-    
-
-
-@routes.post("/process/stop/{full_name}")
-@process_action
-async def process_stop(request, full_name):
+@routes.post("/process/{action}/{full_name}")
+async def process_action(request):
     aiovisor = request.app[supervisor]
-    await aiovisor.process_stop(full_name)
-
-
-@routes.post("/process/kill/{full_name}")
-@process_action
-async def process_kill(request, full_name):
-    aiovisor = request.app[supervisor]
-    await aiovisor.process_kill(full_name)
+    try:
+        action = request.match_info["action"]
+        full_name = request.match_info["full_name"]
+        f = getattr(aiovisor, f"process_{action}")
+        await f(full_name)
+    except Exception as error:
+        text = f'<span id="error">{error}</span>'
+        return HTMLResponse(text, reason=str(error), status=200)
+    return HTTP204()
 
 
 @routes.post("/process/signal/{full_name}/{signame}")
-@process_action
-async def api_process_stop(request, full_name):
-    signame = request.match_info["signame"]
+async def process_signal(request):
     aiovisor = request.app[supervisor]
-    await aiovisor.process_signal(full_name, signame)
+    try:
+        full_name = request.match_info["full_name"]
+        signame = request.match_info["signame"]
+        await aiovisor.process_signal(full_name, signame)
+    except Exception as error:
+        text = f'<span id="error">{error}</span>'
+        return HTMLResponse(text, reason=str(error), status=200)
+    return HTTP204()
+
+
+
+@routes.post("/processes/{action}")
+async def processes_action(request):
+    aiovisor = request.app[supervisor]
+    try:
+        action = request.match_info["action"]
+        payload = await request.json()
+        names = [key for key, value in payload["processes"].items() if value]
+        f = getattr(aiovisor, f"processes_{action}")
+        await f(names)
+    except Exception as error:
+        text = f'<span id="error">{error}</span>'
+        return HTMLResponse(text, reason=str(error), status=200)
+    return HTTP204()
+
+
+@routes.post("/processes/signal/{signame}")
+async def processes_signal(request):
+    aiovisor = request.app[supervisor]
+    try:
+        signame = request.match_info["signame"]
+        payload = await request.json()
+        names = [key for key, value in payload["processes"].items() if value]
+        await aiovisor.processes_signal(names, signame)
+    except Exception as error:
+        text = f'<span id="error">{error}</span>'
+        return HTMLResponse(text, reason=str(error), status=200)
+    return HTTP204()
 
 
 @routes.get("/api/info")

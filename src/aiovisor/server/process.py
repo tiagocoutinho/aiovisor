@@ -276,6 +276,11 @@ class Process:
         self.log.info("Successfull start")
         await self.change_state(ProcessState.Running)
 
+    async def restart(self):
+        if self.state.is_stoppable:
+            await self.stop()
+        await self.start()
+
     async def stop(self):
         if self.state == ProcessState.Stopped:
             raise AIOVisorError(f"{self.name!r} already stopped!")

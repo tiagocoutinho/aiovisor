@@ -132,6 +132,24 @@ class AIOVisor:
         if aiovisor:
             return await aiovisor.process_start(full_name)
 
+    async def processes_start(self, full_names):
+        async with asyncio.TaskGroup() as tg:
+            for full_name in full_names:
+                tg.create_task(self.process_start(full_name))
+
+    async def process_restart(self, full_name):
+        remote, name = full_name.split(":", 1)
+        if remote == self.name:
+            return await self.process(name).restart()
+        aiovisor = self.remote_map.get(remote)
+        if aiovisor:
+            return await aiovisor.process_restart(full_name)
+
+    async def processes_restart(self, full_names):
+        async with asyncio.TaskGroup() as tg:
+            for full_name in full_names:
+                tg.create_task(self.process_restart(full_name))
+
     async def process_stop(self, full_name):
         remote, name = full_name.split(":", 1)
         if remote == self.name:
@@ -139,6 +157,11 @@ class AIOVisor:
         aiovisor = self.remote_map.get(remote)
         if aiovisor:
             return await aiovisor.process_stop(full_name)
+
+    async def processes_stop(self, full_names):
+        async with asyncio.TaskGroup() as tg:
+            for full_name in full_names:
+                tg.create_task(self.process_stop(full_name))
 
     async def process_kill(self, full_name):
         remote, name = full_name.split(":", 1)
@@ -148,6 +171,11 @@ class AIOVisor:
         if aiovisor:
             return await aiovisor.process_kill(full_name)
 
+    async def processes_kill(self, full_names):
+        async with asyncio.TaskGroup() as tg:
+            for full_name in full_names:
+                tg.create_task(self.process_kill(full_name))
+
     async def process_signal(self, full_name, signame):
         remote, name = full_name.split(":", 1)
         if remote == self.name:
@@ -155,6 +183,11 @@ class AIOVisor:
         aiovisor = self.remote_map.get(remote)
         if aiovisor:
             return await aiovisor.process_signal(full_name, signame)
+
+    async def processes_signal(self, full_names, signame):
+        async with asyncio.TaskGroup() as tg:
+            for full_name in full_names:
+                tg.create_task(self.process_signal(full_name, signame))
 
     @functools.cached_property
     def remotes(self):
