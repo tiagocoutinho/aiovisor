@@ -1,0 +1,144 @@
+{
+  "name": "ibl9901",
+  "web": {
+    "address": "0.0.0.0",
+    "port": 5882,
+    "title": "BL99"
+  },
+  "programs": [
+    {
+      "name": "ser2net",
+      "command": [
+        "python",
+        "./examples/main.py",
+        "ser2net",
+        "-1",
+        "55",
+        "3"
+      ],
+      "group": "EH1"
+    },
+    {
+      "name": "redis",
+      "command": [
+        "python",
+        "./examples/main.py",
+        "redis",
+        "-1",
+        "0",
+        "0"
+      ],
+      "group": "BL"
+    },
+    {
+      "name": "Lima-PCO",
+      "command": [
+        "python",
+        "./examples/main.py",
+        "lima",
+        "-1",
+        "0",
+        "0.1"
+      ],
+      "group": "EH1"
+    },
+    {
+      "name": "GEPace",
+      "command": [
+        "python",
+        "./examples/main.py",
+        "GEPace",
+        "2",
+        "0",
+        "0.1"
+      ],
+      "startsecs": 3,
+      "group": "EH1"
+    },
+    {
+      "name": "Cryo1",
+      "command": [
+        "python",
+        "./examples/main.py",
+        "Cryo",
+        "-1",
+        "33",
+        "2"
+      ],
+      "group": "EH1",
+      "uid": 1000
+    },
+    {
+      "name": "Vacuum-P1",
+      "command": [
+        "python",
+        "./examples/main.py",
+        "Vacuum",
+        "-1",
+        "0",
+        "2"
+      ],
+      "group": "OH"
+    },
+    {
+      "name": "Vacuum-P2",
+      "command": [
+        "python",
+        "./examples/main.py",
+        "Vacuum",
+        "-1",
+        "0",
+        "2"
+      ],
+      "group": "OH"
+    },
+    {
+      "name": "Vacuum-P3",
+      "command": [
+        "python",
+        "./examples/main.py",
+        "Vacuum",
+        "-1",
+        "0",
+        "2"
+      ],
+      "group": "EH1"
+    },
+    {
+      "name": "PLC-FE",
+      "command": [
+        "python",
+        "./examples/main.py",
+        "PLC",
+        "-1",
+        "0",
+        "2"
+      ],
+      "group": "OH"
+    },
+    {
+      "name": "PLC-Mono",
+      "command": [
+        "python",
+        "./examples/main.py",
+        "PLC",
+        "-1",
+        "0",
+        "2"
+      ],
+      "group": "OH"
+    },
+    {
+      "name": "PLC-Mirror",
+      "command": [
+        "python",
+        "./examples/main.py",
+        "PLC",
+        "-1",
+        "0",
+        "2"
+      ],
+      "group": "OH"
+    }
+  ]
+}

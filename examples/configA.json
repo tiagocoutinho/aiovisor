@@ -1,0 +1,24 @@
+{
+  "name": "ibl9902",
+  "web": {
+    "address": "0.0.0.0",
+    "port": 5883
+  },
+  "programs": [
+    {
+      "name": "ser2net-eh",
+      "command": [
+        "python",
+        "./examples/main.py",
+        "ser2net",
+        "1",
+        "-1",
+        "55",
+        "3"
+      ],
+      "startsecs": 1,
+      "stopwaitsecs": 2,
+      "group": "EH1"
+    }
+  ]
+}

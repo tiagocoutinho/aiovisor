@@ -1,0 +1,14 @@
+{
+  "name": "test",
+  "web": {
+    "address": "0.0.0.0",
+    "port": 5883
+  },
+  "programs": [
+    {
+      "name": "redis",
+      "command": ["python", "./examples/main.py", "redis", "R1", "-1", "1", "0.1"],
+      "startsecs": 2
+    }
+  ]
+}
