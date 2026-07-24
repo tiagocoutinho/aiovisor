@@ -219,10 +219,11 @@ class Process:
                     self._start_task.cancel()
                     self._start_task = None
                 if self._attempt < self.config["startretries"] + 1:
+                    await self.change_state(ProcessState.Backoff)
                     self._start_task = asyncio.create_task(self._start())
                     return
                 else:
-                    state = ProcessState.Backoff
+                    state = ProcessState.Fatal
             else:
                 state = ProcessState.Exited
             self.proc = None
