@@ -4,6 +4,7 @@ import os
 import time
 import asyncio
 import resource
+import signal
 import subprocess
 
 
@@ -57,6 +58,14 @@ class ProcessState(enum.IntEnum):
     def is_stoppable(self):
         return self in STOPPABLE_STATES
 
+    @property
+    def is_killable(self):
+        return self.is_stoppable or self == ProcessState.Stopping
+
+    @property
+    def is_restartable(self):
+        return self != ProcessState.Backoff
+
 
 STOPPED_STATES = {
     ProcessState.Stopped,
@@ -97,15 +106,6 @@ def get_ps(pid):
         return {}
 
 
-async def wait_for(aw, timeout):
-    """Returns false if the awaitable is still running after the timeout"""
-    try:
-        await asyncio.wait_for(aw, timeout=timeout)
-    except asyncio.TimeoutError:
-        return False
-    return True
-
-
 class Process:
     state_changed = Signal()
 
@@ -119,6 +119,7 @@ class Process:
         self.proc = None
         self.last_error = None
         self.last_returncode = None
+        self.last_return = "---"
         self._attempt = 0
         self._start_task = None
 
@@ -151,6 +152,7 @@ class Process:
                 state_name=self.state.name,
                 start_time=self.start_time,
                 stop_time=self.stop_time,
+                last_return=self.last_return,
                 last_returncode=self.last_returncode,
                 last_error=self.last_error,
                 pid=self.pid,
@@ -197,6 +199,7 @@ class Process:
         except Exception as error:
             self.log.error("Cannot start program: %r", error)
             self.last_error = str(error)
+            self.last_return = str(error)
 
     async def change_state(self, state):
         old_state = self.state
@@ -211,8 +214,9 @@ class Process:
     async def update(self, info):
         if info.si_code == os.CLD_EXITED:
             self.stop_time = time.time()
-            exit_code = os.waitstatus_to_exitcode(info.si_status)
+            exit_code = info.si_status
             self.last_returncode = exit_code
+            self.last_return = f"Exited ({exit_code})"
             self.log.info(f"Finished with {exit_code} ({info.si_status})")
             if self.state == ProcessState.Starting:
                 if self._start_task:
@@ -233,6 +237,7 @@ class Process:
             self.log.info(f"Killed by {sig}")
             self.proc = None
             state = ProcessState.Stopped
+            self.last_return = f"Stopped ({sig})"
         elif info.si_code == os.CLD_STOPPED:
             state = ProcessState.Paused
         elif info.si_code == os.CLD_CONTINUED:
@@ -335,6 +340,12 @@ class Process:
         proc.kill()
         
         self.log.info("Killed")
+
+    async def signal(self, signame):
+        if not self.state.is_running:
+            raise AIOVisorError(f"{self.name!r} is not running!")
+        sig = signal.Signals[f"SIG{signame}"]
+        self.proc.send_signal(sig)
 
 
 @Process.state_changed.connect

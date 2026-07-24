@@ -15,16 +15,12 @@ from aiovisor.util import log, setup_event_loop
 START = "&#x23F5;"
 RESTART = "&#x21BA;"
 PAUSE = "&#x23F8;"
+PAUSE = "&#9208;"
 STOP = "&#x23F9;"
 DELETE = "&#x2672;"
 KILL = "&#x1F571;"
 LOGS = "&#x2399;"
 ATTACH = "&#x2328;"
-
-BUTTON = """<button data-on:click="@post('{post}')" {attrs}>{text}</button>"""
-NAVBTN = (
-    """<li><button class="{klass}" data-on:click="@get('{url}')">{name}</button></li>"""
-)
 
 PAGE = """\
 <!DOCTYPE html>
@@ -45,10 +41,34 @@ PAGE = """\
       <a href="#" class="navbar-logo">{title}</a>
     </div>
   </nav>
-  <main>
-  {content}
+  <main data-signals="{{checkall: false, processes: {{}} }}">
+    <table id="processes-table" data-init="@get('/processes/table/stream')" >
+      <caption>
+        <div class="toolbar">
+          <div>
+            <button class="control" data-on:click="@post('/processes/start', {{contentType: 'json'}})" title="Start selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x23F5;</button>
+            <button class="control" data-on:click="@post('/processes/stop', {{contentType: 'json'}})" title="Stop selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x23F9;</button>
+            <button class="control" data-on:click="@post('/processes/restart', {{contentType: 'json'}})" title="Restart selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x21BA;</button>
+            &nbsp;
+            <button class="control" data-on:click="@post('/processes/signal/CONT', {{contentType: 'json'}})" title="Resume selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x23F5;</button>
+            <button class="control" data-on:click="@post('/processes/signal/STOP', {{contentType: 'json'}})" title="Pause selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#9208;</button>
+            &nbsp;
+            <button class="control" data-on:click="@post('/processes/signal/KILL', {{contentType: 'json'}})" title="Hard kill selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x1F571;</button>
+            &nbsp;
+            <button class="control" data-on:click="@post('/processes/signal/USR1', {{contentType: 'json'}})" title="Send USR1 signal to selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x1F464;</button>
+            <button class="control" data-on:click="@post('/processes/signal/USR2', {{contentType: 'json'}})" title="Send USR2 signal to selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x1F465;</button>
+          </div>
+          <div>
+            <input id="processes-table" type="search" data-bind:search placeholder="Filter by name or state" />
+          </div>
+        </div>
+      </caption>
+      <thead id="processes-table-head"></thead>
+      <tbody id="processes-table-body"></tbody>
+      <tfoot id="processes-table-foot"></tfoot>
+    </table>
+    <div><span id="messages"></span></div>
   </main>
-  <div class="error"><span id="error"></span></div>
 </body>
 
 </html>
@@ -87,9 +107,9 @@ def value_to_text(value):
     return "---" if value is None else str(value)
 
 
-def datastar_patch_elements(sse, elements: str, mode=None):
+def datastar_patch_elements(sse, elements: str, mode="outer"):
     lines = []
-    if mode is not None and mode != "outer":
+    if mode != "outer":
         lines.append("mode {mode}")
     lines.extend(f"elements {line}" for line in elements.splitlines())
 
@@ -107,11 +127,6 @@ def HTTP204(**kwargs):
     return web.Response(**kwargs)
 
 
-def Button(text, post, disabled=False):
-    attrs = ["disabled"] if disabled else []
-    return BUTTON.format(text=text, post=post, attrs=" ".join(attrs))
-
-
 async def monitor(sse, event, interval=1):
     while sse.is_connected():
         await asyncio.sleep(interval)
@@ -119,160 +134,175 @@ async def monitor(sse, event, interval=1):
     event.set()
 
 
-class Column:
-    def __init__(self, name, getter, classes=None):
-        self.name = name
-        self.getter = getter
-        self.classes = classes
-        self.class_ = name.lower().replace(" ", "-")
-
-    def render_header(self):
-        return f'<th scope="col" class="{self.class_}">{self.name}</th>'
-
-    def render_footer(self):
-        return f'<th scope="col" class="{self.class_}">{self.name}</th>'
-
-    def render_cell(self, obj):
-        value = self.getter(obj)
-        text = value_to_text(value)
-        classes = " ".join(self.classes(obj)) if self.classes else ""
-        return f"""<td class="{self.class_} {classes}">{text}</td>"""
-
-
-def render_process_buttons(proc):
-    full_name = proc["full_name"]
-    state = ProcessState(proc["state"]["state"])
-    return "".join(
-        (
-            Button(
-                START, f"/process/start/{full_name}", disabled=not state.is_startable
-            ),
-            Button(STOP, f"/process/stop/{full_name}", disabled=not state.is_stoppable),
-            Button(KILL, f"/process/kill/{full_name}", disabled=not state.is_stoppable),
-        )
-    )
-
-
-class ProcessTable:
-    cols = [
-        Column(
-            "State",
-            lambda p: p["state"]["state_name"],
-            classes=lambda p: [p["state"]["state_name"].lower()],
-        ),
-        Column("Name", lambda p: p["config"]["name"]),
-        Column("Group", lambda p: p["config"]["group"]),
-        Column("Location", lambda p: p["config"]["aiovisor"]),
-        Column("PID", lambda p: p["state"]["pid"]),
-        Column("Started", lambda p: human_timestamp(p["state"]["start_time"])),
-        Column("Stopped", lambda p: human_timestamp(p["state"]["stop_time"])),
-        Column(
-            "RSS",
-            lambda p: human_bytes(p["ps"].get("memory_full_info", {}).get("rss")),
-        ),
-        Column("Controls", render_process_buttons),
-    ]
-
-    def __init__(self, aiovisor, table_name="root"):
-        self.aiovisor = aiovisor
-        self.table_name = table_name
-
-    @property
-    def base_path(self):
-        return f"/processes/table/{self.table_name}"
-
-    async def rows(self):
-        return await self.aiovisor.processes_info()
-
-    def iter_render_header(self):
-        yield "<thead><tr>"
-        yield from (col.render_header() for col in self.cols)
-        yield "</tr></thead>"
-
-    def iter_render_row(self, row):
-        yield f"""<tr id="{self.table_name}-{row["full_name"]}">"""
-        yield from (col.render_cell(row) for col in self.cols)
-        yield "</tr>"
-
-    def iter_render_rows(self, rows):
-        for row in rows:
-            yield from self.iter_render_row(row)
-
-    def iter_render_body(self, rows):
-        yield f"""<tbody id="{self.table_name}-body">"""
-        yield from self.iter_render_rows(rows)
-        yield "</tbody>"
-
-    def iter_render_content(self, rows):
-        yield from self.iter_render_header()
-        yield from self.iter_render_body(rows)
-
-    def iter_render_table(self, content=()):
-        yield f"""<table id="{self.table_name}-table" data-init="@get('{self.base_path}/events')">"""
-        yield from content
-        yield "</table>"
-
-    def iter_render(self, rows):
-        content = self.iter_render_content(rows)
-        yield from self.iter_render_table(content)
-
-    def render_row(self, row):
-        return "\n".join(self.iter_render_row(row))
-
-    def render_rows(self, rows):
-        return "\n".join(self.iter_render_rows(rows))
-
-    def __str__(self):
-        return "\n".join(self.iter_render_table())
-
-    async def stream(self, request):
-        clis = request.app[clients]
-        log.info("%s stream: start (%s)", self.base_path, len(clis))
-        finished = asyncio.Event()
-        clis.add(finished)
-
-        @info_changed.connect
-        async def process_event(sender, info):
-            try:
-                text = self.render_row(info)
-                await datastar_patch_elements(sse, text)
-            except Exception:
-                log.warning(f"{self.base_path} stream: client closed connection")
-                finished.set()
-
-        @remote_changed.connect
-        async def remote_event(sender, info):
-            try:
-                rows = await self.aiovisor.processes_info()
-                await datastar_patch_elements(sse, "".join(self.iter_render(rows)))
-            except Exception:
-                pass
-
-        async with sse_response(request) as sse:
-            asyncio.create_task(monitor(sse, finished))
-            rows = await self.aiovisor.processes_info()
-            await datastar_patch_elements(sse, "".join(self.iter_render(rows)))
-            await finished.wait()
-
-        clis.discard(finished)
-        log.info("%s stream: stop (%s)", self.base_path, len(clis))
-        return sse
-
-
 @routes.get("/")
 async def index(request):
     aiovisor = request.app[supervisor]
     title = aiovisor.config["main"]["name"]
-    content = str(ProcessTable(aiovisor))
-    html = PAGE.format(title=title, content=content)
+    html = PAGE.format(title=title)
     return HTMLResponse(html)
 
 
-@routes.get("/processes/table/root/events")
+TABLE_HEAD = """\
+<thead id="processes-table-head"><tr>
+  <th scope="col" class="select">
+    <input data-bind="checkall" type="checkbox" data-on:change="@setAll($checkall, {{ include: /^processes\./ }})"/>
+  </th>
+{columns}
+</tr></thead>"""
+
+TABLE_HEAD_CELL = """\
+<th scope="col" class="{name}">{label}
+  <button class="sort" {adisabled} data-on:click="@get('/processes/table/content?sort={name}&order=a', {{filterSignals: {{exclude: '.*'}}}})">▲</button>
+  <button class="sort" {ddisabled} data-on:click="@get('/processes/table/content?sort={name}&order=d', {{filterSignals: {{exclude: '.*'}}}})">▼</button>
+</th>"""
+
+TABLE_COLUMNS = (
+    ("state", "State"),
+    ("name", "Name"),
+    ("group", "Group"),
+    ("location", "Location"),
+    ("pid", "PID"),
+    ("started", "Started"),
+    ("stopped", "Stopped"),
+    ("returncode", "Last return"),
+    ("controls", "Controls"),
+)
+
+TABLE_ROW = """\
+<tr data-show="'{full_name}'.includes($search) || '{state[state_name]}'.includes($search)" id="processes-table-{full_name}">
+  <td class="select"><input type="checkbox" data-bind="processes.{full_name}"></td>
+  <td class="state {state[state_name]}">{state[state_name]}</td>
+  <td class="name">{name}</td>
+  <td class="group">{config[group]}</td>
+  <td class="location">{config[aiovisor]}</td>
+  <td class="pid">{state[pid]}</td>
+  <td class="started" data-text="{start_time}"></td>
+  <td class="stopped" data-text="{stop_time}"></td>
+  <td class="returncode">{state[last_return]}</td>
+  <td class="controls">
+    {start_button}
+    <button class="control" data-on:click="el.classList.add('loading'); @post('/process/stop/{full_name}', {{filterSignals: {{exclude: '.*'}}}})" {can_stop} title="Stop the program">&#x23F9;</button>
+    <button class="control" data-on:click="@post('/process/restart/{full_name}', {{filterSignals: {{exclude: '.*'}}}})" {can_restart} title="Restart the program">&#x21BA;</button>
+    &nbsp;
+    <button class="control" data-on:click="@post('/process/signal/{full_name}/KILL', {{filterSignals: {{exclude: '.*'}}}})" {can_kill} title="Hard kill the program">&#x1F571;</button>
+  </td>
+</tr>
+"""
+
+TABLE_BODY = """\
+<tbody id="processes-table-body">
+{rows}
+</tbody>
+"""
+
+
+def processes_table_head_cell(name, label, sort, order):
+    return TABLE_HEAD_CELL.format(
+        name=name,
+        label=label,
+        adisabled="disabled" if sort == name and order == "a" else "",
+        ddisabled="disabled" if sort == name and order == "d" else "",
+    )
+
+
+def render_processes_table_head(sort, order):
+    columns = "".join(
+        processes_table_head_cell(name, label, sort, order)
+        for name, label in TABLE_COLUMNS
+    )
+    return TABLE_HEAD.format(columns=columns)
+
+
+def render_processes_table_row(proc):
+    state = proc["state"]["state"]
+    full_name = proc["full_name"]
+    if state.is_startable:
+        post = f"/process/start/{full_name}"
+        tooltip = "Start the program"
+        text = START
+    else:
+        paused = state == ProcessState.Paused
+        sig = "CONT" if paused else "STOP"
+        post = f"/process/signal/{full_name}/{sig}"
+        tooltip = "Resume execution" if paused else "Pause the program"
+        text = START if paused else PAUSE
+    btn = f"""<button class="control" data-on:click=\"@post('{post}', {{filterSignals: {{exclude: '.*'}}}})\" title="{tooltip}">{text}</button>"""
+    can_stop = "" if state.is_stoppable else "disabled"
+    can_restart = "" if state != ProcessState.Backoff else "disabled"
+    can_kill = "" if state.is_killable else "disabled"
+    start_time = proc["state"]["start_time"]
+    start_time_ms = int(start_time * 1000) if start_time else None
+    start_time_js = (
+        "'---'"
+        if start_time_ms is None
+        else f"new Date({start_time_ms}).toLocaleString()"
+    )
+    stop_time = proc["state"]["stop_time"]
+    stop_time_ms = int(stop_time * 1000) if stop_time else None
+    stop_time_js = (
+        "'---'"
+        if stop_time_ms is None
+        else f"new Date({stop_time_ms}).toLocaleString()"
+    )
+    return TABLE_ROW.format(
+        start_button=btn,
+        can_stop=can_stop,
+        can_restart=can_restart,
+        can_kill=can_kill,
+        start_time=start_time_js,
+        stop_time=stop_time_js,
+        **proc,
+    )
+
+
+def render_processes_table_body(procs_info, sort, order):
+    rows = "".join(render_processes_table_row(proc_info) for proc_info in procs_info)
+    return TABLE_BODY.format(rows=rows)
+
+
+def render_processes_table(procs_info, sort, order):
+    head = render_processes_table_head(sort, order)
+    body = render_processes_table_body(procs_info, sort, order)
+    return head + body
+
+
+@routes.get("/processes/table/stream")
 async def processes_table_events(request):
     aiovisor = request.app[supervisor]
-    table = ProcessTable(aiovisor)
-    return await table.stream(request)
+
+    log.info("processes table stream: start (%s)", len(request.app[clients]))
+    finished = asyncio.Event()
+    request.app[clients].add(finished)
+
+    @info_changed.connect
+    async def process_event(sender, info):
+        try:
+            text = render_processes_table_row(info)
+            await datastar_patch_elements(sse, text)
+        except Exception:
+            log.warning(f"processes table stream: client closed connection")
+            finished.set()
+
+    @remote_changed.connect
+    async def remote_event(sender, info):
+        try:
+            # TODO: render only row that changed
+            rows = await aiovisor.processes_info()
+            text = render_processes_table_body(rows, "name", "a")
+            await datastar_patch_elements(sse, text)
+        except Exception:
+            pass
+
+    async with sse_response(request) as sse:
+        procs_info = await aiovisor.processes_info()
+        await datastar_patch_elements(
+            sse, render_processes_table(procs_info, "name", "a")
+        )
+        await finished.wait()
+
+    request.app[clients].discard(finished)
+    log.info("processes table stream: stop (%s)", len(request.app[clients]))
+    return sse
 
 
 def process_action(f):
@@ -296,6 +326,13 @@ async def process_start(request, full_name):
     await aiovisor.process_start(full_name)
 
 
+@routes.post("/processes/start")
+async def processes_start(request):
+    payload = await request.json()
+    names = [key for key, value in payload["processes"].items() if value]
+    
+
+
 @routes.post("/process/stop/{full_name}")
 @process_action
 async def process_stop(request, full_name):
@@ -308,6 +345,14 @@ async def process_stop(request, full_name):
 async def process_kill(request, full_name):
     aiovisor = request.app[supervisor]
     await aiovisor.process_kill(full_name)
+
+
+@routes.post("/process/signal/{full_name}/{signame}")
+@process_action
+async def api_process_stop(request, full_name):
+    signame = request.match_info["signame"]
+    aiovisor = request.app[supervisor]
+    await aiovisor.process_signal(full_name, signame)
 
 
 @routes.get("/api/info")
@@ -351,6 +396,15 @@ async def api_process_start(request):
     full_name = request.match_info["full_name"]
     aiovisor = request.app[supervisor]
     await aiovisor.process_start(full_name)
+    return HTTP204()
+
+
+@routes.post("/api/process/signal/{full_name}/{signame}")
+async def api_process_stop(request):
+    full_name = request.match_info["full_name"]
+    signame = request.match_info["signame"]
+    aiovisor = request.app[supervisor]
+    await aiovisor.process_signal(full_name, signame)
     return HTTP204()
 
 

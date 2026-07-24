@@ -1,6 +1,5 @@
 :root {
   --navbar-height: 40px;
-  --max-width: 1200px;
 }
 
 * {
@@ -12,7 +11,6 @@
 body {
   font-family: Arial, sans-serif;
   line-height: 1.6;
-  min-height: 200vh;
 }
 
 .navbar {
@@ -26,7 +24,6 @@ body {
 }
 
 .navbar-container {
-  max-width: var(--max-width);
   margin: 0 auto;
   padding: 0 20px;
   display: flex;
@@ -42,19 +39,40 @@ body {
   text-decoration: none;
 }
 
-button {
-  padding: 4px 10px;
+.toolbar {
+  display: flex;
+  justify-content: space-between;
+}
+
+button.control {
+  padding: 3px 8px;
+  margin: 0;
+}
+
+button.sort {
+  border: 0;
+  background-color: transparent;
+}
+
+button.sort:disabled {
+  color: red;
 }
 
 main {
+  top: var(--navbar-height);
   padding: 10px;
-  max-width: var(--max-width);
-  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
 }
 
 th {
-  min-width: 100px;
+  min-width: 110px;
   text-align: center;
+}
+
+th.select {
+  min-width: 50px;
 }
 
 th.state {
@@ -67,7 +85,7 @@ th.controls {
 
 th.started,
 th.stopped {
-  min-width: 180px;
+  min-width: 210px;
 }
 
 th.location {
@@ -77,6 +95,10 @@ th.location {
 tr {
   text-align: right;
   padding: 2px;
+}
+
+td.select {
+  text-align: center;
 }
 
 td.controls {
@@ -89,34 +111,59 @@ td.state {
   border-radius: 4px;
 }
 
-td.state.running {
+td.state.Running {
   background-color: darkgreen;
 }
 
-td.state.starting {
-  background-color: darkblue;
-}
-
-td.state.fatal {
-  background-color: purple;
-}
-
-td.state.stopped {
-  background-color: darkred;
-}
-
-td.state.exited {
-  background-color: black;
-}
-
-td.state.paused {
-  background-color: darkgray;
-}
-
-td.state.backoff {
+td.state.Paused {
   background-color: darkgrey;
 }
 
-td.state.stopping {
+td.state.Starting {
+  background-color: darkblue;
+}
+
+td.state.Fatal {
+  background-color: purple;
+}
+
+td.state.Stopped {
+  background-color: darkred;
+}
+
+td.state.Exited {
+  background-color: black;
+}
+
+td.state.Backoff {
+  background-color: rgb(100 100 100);
+}
+
+td.state.Stopping {
   background-color: darkorange;
+}
+
+.error {
+  color: darkred;
+}
+
+.success {
+  color: darkgreen;
+}
+
+.shutdown {
+  color: white;
+  font-weight: bold;
+  background-color: red;
+}
+
+.fade-out-after-10s {
+  animation: fadeOut 0.6s 10s forwards;   /* fade duration + delay */
+}
+
+@keyframes fadeOut {
+  to {
+    opacity: 0;
+    display: none;
+  }
 }

@@ -148,6 +148,14 @@ class AIOVisor:
         if aiovisor:
             return await aiovisor.process_kill(full_name)
 
+    async def process_signal(self, full_name, signame):
+        remote, name = full_name.split(":", 1)
+        if remote == self.name:
+            return await self.process(name).signal(signame)
+        aiovisor = self.remote_map.get(remote)
+        if aiovisor:
+            return await aiovisor.process_signal(full_name, signame)
+
     @functools.cached_property
     def remotes(self):
         return {
