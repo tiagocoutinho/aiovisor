@@ -2,6 +2,7 @@ import asyncio
 import datetime
 import json
 import pathlib
+import time
 import weakref
 
 from aiohttp import web, ClientError
@@ -119,6 +120,24 @@ def HTMLResponse(text, **kwargs):
     kwargs["text"] = text
     kwargs["content_type"] = "text/html"
     return web.Response(**kwargs)
+
+
+def StreamResponse(text, **kwargs):
+    kwargs["text"] = text
+    kwargs["content_type"] = "text/event-stream"
+    return web.Response(**kwargs)
+
+
+def ReplyMessage(message, type):
+    now = int(time.time() * 1000)
+    text = f"""\
+event: {DATASTAR_PATCH_ELEMENTS}
+data: selector #messages
+data: mode prepend
+data: elements <div class="fade-out-after-10s">
+data: elements   <span data-text="new Date({now}).toLocaleString()"></span>: <span class="{type}">{message}</span>
+data: elements </div>\r\n\r\n"""
+    return StreamResponse(text)
 
 
 def HTTP204(**kwargs):
@@ -344,25 +363,35 @@ async def process_do(request):
 
 @routes.post("/process/{action}/{full_name}")
 async def process_action(request):
+    action = request.match_info["action"]
+    name = request.match_info["full_name"]
     try:
         await process_do(request)
     except Exception as error:
-        text = f'<span id="error">{error}</span>'
-        return HTMLResponse(text, reason=str(error), status=200)
-    return HTTP204()
+        type = "error"
+        message = f"Error {action}ing {name}: {error}"
+    else:
+        type = "success"
+        message = f"Success {action}ing {name}"
+    return ReplyMessage(message, type)
 
 
 @routes.post("/process/signal/{full_name}/{signame}")
 async def process_signal(request):
     aiovisor = request.app[supervisor]
+    name, signame = "---", "---"
     try:
-        full_name = request.match_info["full_name"]
+        name = request.match_info["full_name"]
         signame = request.match_info["signame"]
-        await aiovisor.process_signal(full_name, signame)
+        await aiovisor.process_signal(name, signame)
     except Exception as error:
-        text = f'<span id="error">{error}</span>'
-        return HTMLResponse(text, reason=str(error), status=200)
-    return HTTP204()
+        type = "error"
+        message = f"Error signaling {name} with {signame}: {error}"
+    else:
+        type = "success"
+        message = f"Success signaling {name} with {signame}"
+    return ReplyMessage(message, type)
+
 
 
 @routes.post("/processes/{action}")
@@ -375,8 +404,14 @@ async def processes_action(request):
         f = getattr(aiovisor, f"processes_{action}")
         await f(names)
     except Exception as error:
-        text = f'<span id="error">{error}</span>'
-        return HTMLResponse(text, reason=str(error), status=200)
+        now = int(time.time() * 1000)
+        message = f"Success {action}ing"
+        text = f'<div class="fade-out-after-10s"><span data-text="new Date({now}).toLocaleString()"></span>: <span class="success">{s}</span></div>\n'
+        #return HTMLResponse(text, reason=str(error), status=200)
+    else:
+        text = "data: selector #messages\ndata: mode prepend\n" + "Succcess "
+    text = "data: selector #messages\ndata: mode prepend\n" + text
+    StreamResponse(text)
     return HTTP204()
 
 
