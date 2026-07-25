@@ -456,9 +456,9 @@ async def on_startup(app):
 
 
 async def on_shutdown(app):
+    await app[supervisor].stop()
     for client in app[clients]:
         client.set()
-    await app[supervisor].stop()
 
 
 async def web_app(aiovisor):
