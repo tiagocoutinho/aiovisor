@@ -27,6 +27,7 @@ async def remote_stream(remote):
     log.info("Streaming from remote %s", remote.name)
     async for event in remote.stream():
         if event["event"] == "process":
+            event["data"]["state"]["state"] = process.ProcessState(event["data"]["state"]["state"])
             await process.info_changed.send_async(None, info=event["data"])
 
 
@@ -121,7 +122,7 @@ class AIOVisor:
             try:
                 info += await remote.processes_info()
             except Exception as error:
-                log.info("Skipped remote %s. Reason: %s", remote.name, error)
+                log.info("Skipped remote %s. Reason: %r", remote.name, error)
         return info
 
     async def process_start(self, full_name):

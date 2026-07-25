@@ -1,11 +1,10 @@
 import asyncio
 import datetime
 import json
-import functools
 import pathlib
 import weakref
 
-from aiohttp import web
+from aiohttp import web, ClientError
 from aiohttp_sse import sse_response
 
 from aiovisor.server.core import AIOVisor, remote_changed
@@ -295,19 +294,23 @@ async def processes_table_stream(request):
         try:
             text = render_processes_table_row(info)
             await datastar_patch_elements(sse, text)
-        except Exception:
+        except ClientError:
             log.warning(f"processes table stream: client closed connection")
             finished.set()
+        except Exception:
+            log.exception("processes table stream: process event")
 
     @remote_changed.connect
     async def remote_event(sender, info):
         try:
-            # TODO: render only row that changed
             rows = await aiovisor.processes_info()
             text = render_processes_table_body(rows, "name", "a")
             await datastar_patch_elements(sse, text)
+        except ClientError:
+            log.warning(f"processes table stream: client closed connection")
+            finished.set()
         except Exception:
-            pass
+            log.exception("processes table stream: remote event")
 
     async with sse_response(request) as sse:
         procs_info = await aiovisor.processes_info()
@@ -331,14 +334,18 @@ async def processes_table_content(request):
     return HTMLResponse(html)
 
 
+async def process_do(request):
+    aiovisor = request.app[supervisor]
+    action = request.match_info["action"]
+    full_name = request.match_info["full_name"]
+    f = getattr(aiovisor, f"process_{action}")
+    await f(full_name)
+
+
 @routes.post("/process/{action}/{full_name}")
 async def process_action(request):
-    aiovisor = request.app[supervisor]
     try:
-        action = request.match_info["action"]
-        full_name = request.match_info["full_name"]
-        f = getattr(aiovisor, f"process_{action}")
-        await f(full_name)
+        await process_do(request)
     except Exception as error:
         text = f'<span id="error">{error}</span>'
         return HTMLResponse(text, reason=str(error), status=200)
@@ -356,7 +363,6 @@ async def process_signal(request):
         text = f'<span id="error">{error}</span>'
         return HTMLResponse(text, reason=str(error), status=200)
     return HTTP204()
-
 
 
 @routes.post("/processes/{action}")
@@ -400,7 +406,7 @@ async def api_processes(request):
     return web.json_response(await aiovisor.processes_info())
 
 
-@routes.get("/api/events")
+@routes.get("/api/stream")
 async def api_processes_events(request):
     peer = request.protocol.peername
     log.info("API events stream: client connected %s", peer)
@@ -424,36 +430,24 @@ async def api_processes_events(request):
     return sse
 
 
-@routes.post("/api/process/start/{full_name}")
-async def api_process_start(request):
-    full_name = request.match_info["full_name"]
-    aiovisor = request.app[supervisor]
-    await aiovisor.process_start(full_name)
+@routes.post("/api/process/{action}/{full_name}")
+async def api_process_action(request):
+    try:
+        await process_do(request)
+    except Exception as error:
+        return web.json_response({"error": str(error)}, reason=str(error), status=404)
     return HTTP204()
 
 
 @routes.post("/api/process/signal/{full_name}/{signame}")
-async def api_process_stop(request):
-    full_name = request.match_info["full_name"]
-    signame = request.match_info["signame"]
+async def api_process_signal(request):
     aiovisor = request.app[supervisor]
-    await aiovisor.process_signal(full_name, signame)
-    return HTTP204()
-
-
-@routes.post("/api/process/stop/{full_name}")
-async def api_process_stop(request):
-    full_name = request.match_info["full_name"]
-    aiovisor = request.app[supervisor]
-    await aiovisor.process_stop(full_name)
-    return HTTP204()
-
-
-@routes.post("/api/process/kill/{full_name}")
-async def api_process_kill(request):
-    full_name = request.match_info["full_name"]
-    aiovisor = request.app[supervisor]
-    await aiovisor.process_kill(full_name)
+    try:
+        full_name = request.match_info["full_name"]
+        signame = request.match_info["signame"]
+        await aiovisor.process_signal(full_name, signame)
+    except Exception as error:
+        return web.json_response({"error": str(error)}, reason=str(error), status=404)
     return HTTP204()
 
 

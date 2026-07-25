@@ -2,6 +2,7 @@ import json
 import aiohttp
 import functools
 
+from aiovisor.server.process import ProcessState
 
 @functools.cache
 def session():
@@ -44,7 +45,7 @@ class AIOVisor:
         await self.client.aclose()
 
     def stream(self):
-        return stream(self.client, f"{self.api}/events")
+        return stream(self.client, f"{self.api}/stream")
 
     async def info(self):
         response = await self.client.get(f"{self.api}/info")
@@ -52,7 +53,10 @@ class AIOVisor:
 
     async def processes_info(self):
         response = await self.client.get(f"{self.api}/processes")
-        return await response.json()
+        info = await response.json()
+        for pinfo in info:
+            pinfo["state"]["state"] = ProcessState(pinfo["state"]["state"])
+        return info
 
     async def process_info(self, full_name):
         response = await self.client.get(f"{self.api}/process/info/{full_name}")
@@ -70,5 +74,10 @@ class AIOVisor:
 
     async def process_kill(self, full_name):
         response = await self.client.post(f"{self.api}/process/kill/{full_name}")
+        response.raise_for_status()
+        assert response.status == 204
+
+    async def process_signal(self, full_name, signame):
+        response = await self.client.post(f"{self.api}/process/signal/{full_name}/{signame}")
         response.raise_for_status()
         assert response.status == 204
