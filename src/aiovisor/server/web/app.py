@@ -96,15 +96,15 @@ def human_bytes(num_bytes: int | None) -> str:
     return f"{num_bytes:.1f} {units[-1]}"
 
 
-def human_timestamp(value):
-    if value is None:
-        return "---"
-    dt = datetime.datetime.fromtimestamp(value)
-    return dt.isoformat(timespec="seconds", sep=" ")
+def value_to_text(value, default="---"):
+    return default if value is None else str(value)
 
 
-def value_to_text(value):
-    return "---" if value is None else str(value)
+def human_date_js(timestamp):
+    if timestamp is None:
+        return "'---'"
+    timestamp_ms = int(timestamp * 1000)
+    return f"new Date({timestamp_ms}).toLocaleString()"
 
 
 def datastar_patch_elements(sse, elements: str, mode="outer"):
@@ -116,29 +116,6 @@ def datastar_patch_elements(sse, elements: str, mode="outer"):
     return sse.send("\n".join(lines), event=DATASTAR_PATCH_ELEMENTS)
 
 
-def HTMLResponse(text, **kwargs):
-    kwargs["text"] = text
-    kwargs["content_type"] = "text/html"
-    return web.Response(**kwargs)
-
-
-def StreamResponse(text, **kwargs):
-    kwargs["text"] = text
-    kwargs["content_type"] = "text/event-stream"
-    return web.Response(**kwargs)
-
-
-def RawReplyMessage(message, type):
-    now = int(time.time() * 1000)
-    return f"""\
-event: {DATASTAR_PATCH_ELEMENTS}
-data: selector #messages
-data: mode prepend
-data: elements <div class="fade-out-after-10s">
-data: elements   <span data-text="new Date({now}).toLocaleString()"></span>: <span class="{type}">{message}</span>
-data: elements </div>\r\n\r\n"""
-
-
 def ReplyMessage(message, type):
     now = int(time.time() * 1000)
     return f"""\
@@ -148,11 +125,6 @@ elements <div class="fade-out-after-10s">
 elements   <span data-text="new Date({now}).toLocaleString()"></span>: <span class="{type}">{message}</span>
 elements </div>
 """
-
-
-def HTTP204(**kwargs):
-    kwargs["status"] = 204
-    return web.Response(**kwargs)
 
 
 async def monitor(sse, event, interval=1):
@@ -167,7 +139,7 @@ async def index(request):
     aiovisor = request.app[supervisor]
     title = aiovisor.config["main"]["name"]
     html = PAGE.format(title=title)
-    return HTMLResponse(html)
+    return web.Response(text=html, content_type="text/html")
 
 
 TABLE_HEAD = """\
@@ -258,20 +230,8 @@ def render_processes_table_row(proc):
     can_stop = "" if state.is_stoppable else "disabled"
     can_restart = "" if state != ProcessState.Backoff else "disabled"
     can_kill = "" if state.is_killable else "disabled"
-    start_time = proc["state"]["start_time"]
-    start_time_ms = int(start_time * 1000) if start_time else None
-    start_time_js = (
-        "'---'"
-        if start_time_ms is None
-        else f"new Date({start_time_ms}).toLocaleString()"
-    )
-    stop_time = proc["state"]["stop_time"]
-    stop_time_ms = int(stop_time * 1000) if stop_time else None
-    stop_time_js = (
-        "'---'"
-        if stop_time_ms is None
-        else f"new Date({stop_time_ms}).toLocaleString()"
-    )
+    start_time_js = human_date_js(proc["state"]["start_time"])
+    stop_time_js = human_date_js(proc["state"]["stop_time"])
     return TABLE_ROW.format(
         start_button=btn,
         can_stop=can_stop,
@@ -360,7 +320,7 @@ async def processes_table_content(request):
     order = request.query.get("order", "a")
     procs_info = await aiovisor.processes_info()
     html = render_processes_table(procs_info, sort_by, order)
-    return HTMLResponse(html)
+    return web.Response(text=html, content_type="text/html")
 
 
 async def process_do(request):
@@ -379,34 +339,37 @@ async def process_do(request):
 @routes.post("/process/{action}/{full_name}")
 @routes.post("/process/{action}/{full_name}/{arg}")
 async def html_process_action(request):
-    message, type = await process_do(request)
-    text = RawReplyMessage(message, type)
-    return StreamResponse(text)
-
-
-async def processes_do(request):
-    aiovisor = request.app[supervisor]
-    action = request.match_info["action"]
-    args = [request.match_info["arg"]] if "arg" in request.match_info else []
-    payload = await request.json()
-    aws = [aiovisor.process_action(action, name, *args) for name, value in payload["processes"].items() if value]
-    async for task in asyncio.as_completed(aws):
-        type = "success"
-        try:
-            await task
-        except Exception as error:
-            type = "error"
-            message = f"Error {action}ing: {error}"
-        else:
-            message = f"Success {action}ing "
-        yield message, type
+    async with sse_response(request) as sse:
+        message, type = await process_do(request)
+        text = ReplyMessage(message, type)
+        await sse.send(text, event=DATASTAR_PATCH_ELEMENTS)
+    return sse
 
 
 @routes.post("/processes/{action}")
 @routes.post("/processes/{action}/{arg}")
-async def processes_action(request):
+async def html_processes_action(request):
+    aiovisor = request.app[supervisor]
+    action = request.match_info["action"]
+    args = [request.match_info["arg"]] if "arg" in request.match_info else []
+    payload = await request.json()
+    aws = {
+        asyncio.create_task(aiovisor.process_action(action, name, *args)): name
+        for name, value in payload["processes"].items()
+        if value
+    }
     async with sse_response(request) as sse:
-        async for message, type in processes_do(request):
+        async for task in asyncio.as_completed(aws):
+            name = aws[task]
+            msg = f"{action}ing {name}{' with ' + args[0] if args else ''}"
+            type = "success"
+            try:
+                await task
+            except Exception as error:
+                type = "error"
+                message = f"Error {msg}: {error}"
+            else:
+                message = f"Success {msg}"
             text = ReplyMessage(message, type)
             await sse.send(text, event=DATASTAR_PATCH_ELEMENTS)
     return sse
@@ -425,7 +388,7 @@ async def api_processes(request):
 
 
 @routes.get("/api/stream")
-async def api_processes_events(request):
+async def api_processes_stream(request):
     peer = request.protocol.peername
     log.info("API events stream: client connected %s", peer)
     finished = asyncio.Event()

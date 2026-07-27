@@ -4,28 +4,10 @@ import functools
 
 from aiovisor.server.process import ProcessState
 
+
 @functools.cache
 def session():
     return aiohttp.ClientSession()
-
-
-async def stream(client, path):
-    async with client.get(path, timeout=None) as response:
-        event = {}
-        async for line_in_bytes in response.content:
-            line = line_in_bytes.rstrip(b"\n").rstrip(b"\r").decode()
-            if line.startswith(": ping"):
-                event = None
-            elif line.startswith("event:"):
-                event["event"] = line.split(":", 1)[1].strip()
-            elif line.startswith("data:"):
-                event["data"] = json.loads(line.split(":", 1)[1])
-            elif not line:
-                if event is not None:
-                    yield event
-                event = {}
-            else:
-                print("ups:", line_in_bytes)
 
 
 class AIOVisor:
@@ -44,8 +26,23 @@ class AIOVisor:
     async def aclose(self):
         await self.client.aclose()
 
-    def stream(self):
-        return stream(self.client, f"{self.api}/stream")
+    async def stream(self):
+        async with self.client.get(f"{self.api}/stream", timeout=None) as response:
+            event = {}
+            async for line_in_bytes in response.content:
+                line = line_in_bytes.rstrip(b"\n").rstrip(b"\r").decode()
+                if line.startswith(": ping"):
+                    event = None
+                elif line.startswith("event:"):
+                    event["event"] = line.split(":", 1)[1].strip()
+                elif line.startswith("data:"):
+                    event["data"] = json.loads(line.split(":", 1)[1])
+                elif not line:
+                    if event is not None:
+                        yield event
+                    event = {}
+                else:
+                    print("ups:", line_in_bytes)
 
     async def info(self):
         response = await self.client.get(f"{self.api}/info")
