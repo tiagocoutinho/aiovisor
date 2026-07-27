@@ -246,10 +246,10 @@ class Process:
 
     async def start(self):
         if self.is_running:
-            raise AIOVisorError(f"{self.name!r} already running!")
+            raise AIOVisorError(f"{self.name} already running!")
         if not self.state.is_startable:
             raise AIOVisorError(
-                f"{self.name!r} not in startable state (is {self.state.name})"
+                f"{self.name} not in startable state (is {self.state.name})"
             )
         self._attempt = 0
         self._start_task = asyncio.create_task(self._start())
@@ -283,10 +283,10 @@ class Process:
 
     async def stop(self):
         if self.state == ProcessState.Stopped:
-            raise AIOVisorError(f"{self.name!r} already stopped!")
+            raise AIOVisorError(f"{self.name} already stopped!")
         if not self.state.is_stoppable:
             raise AIOVisorError(
-                f"{self.name!r} not in stoppable state (is {self.state.name})"
+                f"{self.name} not in stoppable state (is {self.state.name})"
             )
         if self.state == ProcessState.Backoff:
             await self.change_state(ProcessState.Stopped)
@@ -324,10 +324,10 @@ class Process:
 
     async def kill(self):
         if self.state == ProcessState.Stopped:
-            raise AIOVisorError(f"{self.name!r} already stopped!")
+            raise AIOVisorError(f"{self.name} already stopped!")
         if not self.state.is_stoppable:
             raise AIOVisorError(
-                f"{self.name!r} not in stoppable state (is {self.state.name})"
+                f"{self.name} not in stoppable state (is {self.state.name})"
             )
         await self._kill()
 
@@ -348,7 +348,7 @@ class Process:
 
     async def signal(self, signame):
         if not self.state.is_running:
-            raise AIOVisorError(f"{self.name!r} is not running!")
+            raise AIOVisorError(f"{self.name} is not running!")
         sig = signal.Signals[f"SIG{signame}"]
         self.proc.send_signal(sig)
 

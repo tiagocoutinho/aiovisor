@@ -55,18 +55,10 @@ class AIOVisor:
             pinfo["state"]["state"] = ProcessState(pinfo["state"]["state"])
         return info
 
-    async def post(self, path):
-        response = await self.client.post(f"{self.api}{path}")
-        if response.status == 405:
-            reply = await response.json()
-            raise ValueError(reply["error"])
-        return response
-
     async def process_info(self, full_name):
         response = await self.client.get(f"{self.api}/process/info/{full_name}")
         return await response.json()
 
     async def process_action(self, action, *args):
-        response = await self.post(f"/process/{action}/{'/'.join(args)}")
-        response.raise_for_status()
-        assert response.status == 204
+        response = await self.client.post(f"{self.api}/process/{action}/{'/'.join(args)}")
+        return await response.json()

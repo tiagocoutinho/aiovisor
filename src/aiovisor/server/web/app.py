@@ -42,31 +42,33 @@ PAGE = """\
     </div>
   </nav>
   <main data-signals="{{checkall: false, processes: {{}} }}">
-    <table id="processes-table" data-init="@get('/processes/table/stream')" >
-      <caption>
-        <div class="toolbar">
-          <div>
-            <button class="control" data-on:click="@post('/processes/start', {{contentType: 'json'}})" title="Start selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x23F5;</button>
-            <button class="control" data-on:click="@post('/processes/stop', {{contentType: 'json'}})" title="Stop selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x23F9;</button>
-            <button class="control" data-on:click="@post('/processes/restart', {{contentType: 'json'}})" title="Restart selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x21BA;</button>
-            &nbsp;
-            <button class="control" data-on:click="@post('/processes/signal/CONT', {{contentType: 'json'}})" title="Resume selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x23F5;</button>
-            <button class="control" data-on:click="@post('/processes/signal/STOP', {{contentType: 'json'}})" title="Pause selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#9208;</button>
-            &nbsp;
-            <button class="control" data-on:click="@post('/processes/signal/KILL', {{contentType: 'json'}})" title="Hard kill selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x1F571;</button>
-            &nbsp;
-            <button class="control" data-on:click="@post('/processes/signal/USR1', {{contentType: 'json'}})" title="Send USR1 signal to selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x1F464;</button>
-            <button class="control" data-on:click="@post('/processes/signal/USR2', {{contentType: 'json'}})" title="Send USR2 signal to selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x1F465;</button>
+    <div class="table-container">
+      <table id="processes-table" data-init="@get('/processes/table/stream')" class="ptable">
+        <caption>
+          <div class="toolbar">
+            <div>
+              <button class="control" data-on:click="@post('/processes/start', {{contentType: 'json'}})" title="Start selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x23F5;</button>
+              <button class="control" data-on:click="@post('/processes/stop', {{contentType: 'json'}})" title="Stop selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x23F9;</button>
+              <button class="control" data-on:click="@post('/processes/restart', {{contentType: 'json'}})" title="Restart selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x21BA;</button>
+              &nbsp;
+              <button class="control" data-on:click="@post('/processes/signal/CONT', {{contentType: 'json'}})" title="Resume selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x23F5;</button>
+              <button class="control" data-on:click="@post('/processes/signal/STOP', {{contentType: 'json'}})" title="Pause selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#9208;</button>
+              &nbsp;
+              <button class="control" data-on:click="@post('/processes/signal/KILL', {{contentType: 'json'}})" title="Hard kill selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x1F571;</button>
+              &nbsp;
+              <button class="control" data-on:click="@post('/processes/signal/USR1', {{contentType: 'json'}})" title="Send USR1 signal to selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x1F464;</button>
+              <button class="control" data-on:click="@post('/processes/signal/USR2', {{contentType: 'json'}})" title="Send USR2 signal to selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x1F465;</button>
+            </div>
+            <div>
+              <input id="processes-table-filter" type="search" data-bind:search placeholder="Filter by name or state" />
+            </div>
           </div>
-          <div>
-            <input id="processes-table-filter" type="search" data-bind:search placeholder="Filter by name or state" />
-          </div>
-        </div>
-      </caption>
-      <thead id="processes-table-head"></thead>
-      <tbody id="processes-table-body"></tbody>
-      <tfoot id="processes-table-foot"></tfoot>
-    </table>
+        </caption>
+        <thead id="processes-table-head"></thead>
+        <tbody id="processes-table-body"></tbody>
+        <tfoot id="processes-table-foot"></tfoot>
+      </table>
+    </div>
     <div><span id="messages"></span></div>
   </main>
 </body>
@@ -328,12 +330,7 @@ async def process_do(request):
     action = request.match_info["action"]
     name = request.match_info["full_name"]
     args = [request.match_info["arg"]] if "arg" in request.match_info else []
-    msg = f"{action}ing {name}{' with ' + args[0] if args else ''}"
-    try:
-        await aiovisor.process_action(action, name, *args)
-    except Exception as error:
-        return f"Error {msg}: {error}", "error"
-    return f"Success {msg}", "success"
+    return await aiovisor.process_action(action, name, *args)
 
 
 @routes.post("/process/{action}/{full_name}")
@@ -353,23 +350,14 @@ async def html_processes_action(request):
     action = request.match_info["action"]
     args = [request.match_info["arg"]] if "arg" in request.match_info else []
     payload = await request.json()
-    aws = {
-        asyncio.create_task(aiovisor.process_action(action, name, *args)): name
+    tasks = [
+        aiovisor.process_action(action, name, *args)
         for name, value in payload["processes"].items()
         if value
-    }
+    ]
     async with sse_response(request) as sse:
-        async for task in asyncio.as_completed(aws):
-            name = aws[task]
-            msg = f"{action}ing {name}{' with ' + args[0] if args else ''}"
-            type = "success"
-            try:
-                await task
-            except Exception as error:
-                type = "error"
-                message = f"Error {msg}: {error}"
-            else:
-                message = f"Success {msg}"
+        async for task in asyncio.as_completed(tasks):
+            message, type = await task
             text = ReplyMessage(message, type)
             await sse.send(text, event=DATASTAR_PATCH_ELEMENTS)
     return sse
@@ -415,8 +403,8 @@ async def api_processes_stream(request):
 @routes.post("/api/process/{action}/{full_name}/{arg}")
 async def api_process_action(request):
     message, type = await process_do(request)
-    status = 204 if type == "success" else 405
-    return web.json_response({type: message}, status=status)
+    status = 200 if type == "success" else 405
+    return web.json_response([message, type], status=status)
 
 
 async def on_startup(app):

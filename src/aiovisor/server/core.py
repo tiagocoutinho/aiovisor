@@ -127,13 +127,18 @@ class AIOVisor:
 
     async def process_action(self, action, full_name, *args):
         remote, name = full_name.split(":", 1)
-        if remote == self.name:
-            proc = self.process(name)
-            func = getattr(proc, action)
-            return await func(*args)
-        aiovisor = self.remote_map.get(remote)
-        if aiovisor:
-            return await aiovisor.process_action(action, full_name, *args)
+        msg = f"{action}ing {full_name}{' with ' + args[0] if args else ''}"
+        try:
+            if remote == self.name:
+                proc = self.process(name)
+                func = getattr(proc, action)
+                await func(*args)
+                return f"Success {msg}", "success"
+            aiovisor = self.remote_map.get(remote)
+            if aiovisor:
+                return await aiovisor.process_action(action, full_name, *args)
+        except Exception as error:
+            return f"Error {msg}: {error}", "error"
 
     @functools.cached_property
     def remotes(self):
