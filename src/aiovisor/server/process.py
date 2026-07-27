@@ -117,7 +117,6 @@ class Process:
         self.stop_time = None
         self.log = log.getChild(f"{type(self).__name__}.{name}")
         self.proc = None
-        self.last_error = None
         self.last_returncode = None
         self.last_return = "---"
         self._attempt = 0
@@ -154,7 +153,6 @@ class Process:
                 stop_time=self.stop_time,
                 last_return=self.last_return,
                 last_returncode=self.last_returncode,
-                last_error=self.last_error,
                 pid=self.pid,
             ),
             ps=get_ps(self.pid),
@@ -196,9 +194,11 @@ class Process:
             create = asyncio.create_subprocess_exec
         try:
             return await create(*args, **kwargs)
+        except FileNotFoundError as error:
+            self.log.error("Cannot start program: %r", error)
+            self.last_return = f"{error.strerror}: {error.filename}"
         except Exception as error:
             self.log.error("Cannot start program: %r", error)
-            self.last_error = str(error)
             self.last_return = str(error)
 
     async def change_state(self, state):

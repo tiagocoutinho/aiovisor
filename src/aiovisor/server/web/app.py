@@ -128,16 +128,26 @@ def StreamResponse(text, **kwargs):
     return web.Response(**kwargs)
 
 
-def ReplyMessage(message, type):
+def RawReplyMessage(message, type):
     now = int(time.time() * 1000)
-    text = f"""\
+    return f"""\
 event: {DATASTAR_PATCH_ELEMENTS}
 data: selector #messages
 data: mode prepend
 data: elements <div class="fade-out-after-10s">
 data: elements   <span data-text="new Date({now}).toLocaleString()"></span>: <span class="{type}">{message}</span>
 data: elements </div>\r\n\r\n"""
-    return StreamResponse(text)
+
+
+def ReplyMessage(message, type):
+    now = int(time.time() * 1000)
+    return f"""\
+selector #messages
+mode prepend
+elements <div class="fade-out-after-10s">
+elements   <span data-text="new Date({now}).toLocaleString()"></span>: <span class="{type}">{message}</span>
+elements </div>
+"""
 
 
 def HTTP204(**kwargs):
@@ -356,77 +366,50 @@ async def processes_table_content(request):
 async def process_do(request):
     aiovisor = request.app[supervisor]
     action = request.match_info["action"]
-    full_name = request.match_info["full_name"]
-    f = getattr(aiovisor, f"process_{action}")
-    await f(full_name)
+    name = request.match_info["full_name"]
+    args = [request.match_info["arg"]] if "arg" in request.match_info else []
+    msg = f"{action}ing {name}{' with ' + args[0] if args else ''}"
+    try:
+        await aiovisor.process_action(action, name, *args)
+    except Exception as error:
+        return f"Error {msg}: {error}", "error"
+    return f"Success {msg}", "success"
 
 
 @routes.post("/process/{action}/{full_name}")
-async def process_action(request):
-    action = request.match_info["action"]
-    name = request.match_info["full_name"]
-    try:
-        await process_do(request)
-    except Exception as error:
-        type = "error"
-        message = f"Error {action}ing {name}: {error}"
-    else:
-        type = "success"
-        message = f"Success {action}ing {name}"
-    return ReplyMessage(message, type)
+@routes.post("/process/{action}/{full_name}/{arg}")
+async def html_process_action(request):
+    message, type = await process_do(request)
+    text = RawReplyMessage(message, type)
+    return StreamResponse(text)
 
 
-@routes.post("/process/signal/{full_name}/{signame}")
-async def process_signal(request):
+async def processes_do(request):
     aiovisor = request.app[supervisor]
-    name, signame = "---", "---"
-    try:
-        name = request.match_info["full_name"]
-        signame = request.match_info["signame"]
-        await aiovisor.process_signal(name, signame)
-    except Exception as error:
-        type = "error"
-        message = f"Error signaling {name} with {signame}: {error}"
-    else:
+    action = request.match_info["action"]
+    args = [request.match_info["arg"]] if "arg" in request.match_info else []
+    payload = await request.json()
+    aws = [aiovisor.process_action(action, name, *args) for name, value in payload["processes"].items() if value]
+    async for task in asyncio.as_completed(aws):
         type = "success"
-        message = f"Success signaling {name} with {signame}"
-    return ReplyMessage(message, type)
-
+        try:
+            await task
+        except Exception as error:
+            type = "error"
+            message = f"Error {action}ing: {error}"
+        else:
+            message = f"Success {action}ing "
+        yield message, type
 
 
 @routes.post("/processes/{action}")
+@routes.post("/processes/{action}/{arg}")
 async def processes_action(request):
-    aiovisor = request.app[supervisor]
-    try:
-        action = request.match_info["action"]
-        payload = await request.json()
-        names = [key for key, value in payload["processes"].items() if value]
-        f = getattr(aiovisor, f"processes_{action}")
-        await f(names)
-    except Exception as error:
-        now = int(time.time() * 1000)
-        message = f"Success {action}ing"
-        text = f'<div class="fade-out-after-10s"><span data-text="new Date({now}).toLocaleString()"></span>: <span class="success">{s}</span></div>\n'
-        #return HTMLResponse(text, reason=str(error), status=200)
-    else:
-        text = "data: selector #messages\ndata: mode prepend\n" + "Succcess "
-    text = "data: selector #messages\ndata: mode prepend\n" + text
-    StreamResponse(text)
-    return HTTP204()
-
-
-@routes.post("/processes/signal/{signame}")
-async def processes_signal(request):
-    aiovisor = request.app[supervisor]
-    try:
-        signame = request.match_info["signame"]
-        payload = await request.json()
-        names = [key for key, value in payload["processes"].items() if value]
-        await aiovisor.processes_signal(names, signame)
-    except Exception as error:
-        text = f'<span id="error">{error}</span>'
-        return HTMLResponse(text, reason=str(error), status=200)
-    return HTTP204()
+    async with sse_response(request) as sse:
+        async for message, type in processes_do(request):
+            text = ReplyMessage(message, type)
+            await sse.send(text, event=DATASTAR_PATCH_ELEMENTS)
+    return sse
 
 
 @routes.get("/api/info")
@@ -466,24 +449,11 @@ async def api_processes_events(request):
 
 
 @routes.post("/api/process/{action}/{full_name}")
+@routes.post("/api/process/{action}/{full_name}/{arg}")
 async def api_process_action(request):
-    try:
-        await process_do(request)
-    except Exception as error:
-        return web.json_response({"error": str(error)}, reason=str(error), status=404)
-    return HTTP204()
-
-
-@routes.post("/api/process/signal/{full_name}/{signame}")
-async def api_process_signal(request):
-    aiovisor = request.app[supervisor]
-    try:
-        full_name = request.match_info["full_name"]
-        signame = request.match_info["signame"]
-        await aiovisor.process_signal(full_name, signame)
-    except Exception as error:
-        return web.json_response({"error": str(error)}, reason=str(error), status=404)
-    return HTTP204()
+    message, type = await process_do(request)
+    status = 204 if type == "success" else 405
+    return web.json_response({type: message}, status=status)
 
 
 async def on_startup(app):
