@@ -17,12 +17,6 @@ class AIOVisor:
         self.api = f"{base_url}/api"
         self.client = session()
 
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, ext_type, exc_value, tb):
-        await self.aclose()
-
     async def aclose(self):
         await self.client.aclose()
 
