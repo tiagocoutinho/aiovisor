@@ -42,28 +42,26 @@ PAGE = """\
     </div>
   </nav>
   <main data-signals="{{checkall: false, processes: {{}} }}">
-    <div class="table-container">
-      <table id="processes-table" data-init="@get('/processes/table/stream')" class="ptable">
-        <caption>
-          <div class="toolbar">
-            <div>
-              <button class="control" data-on:click="@post('/processes/start', {{contentType: 'json'}})" title="Start selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x23F5;</button>
-              <button class="control" data-on:click="@post('/processes/stop', {{contentType: 'json'}})" title="Stop selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x23F9;</button>
-              <button class="control" data-on:click="@post('/processes/restart', {{contentType: 'json'}})" title="Restart selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x21BA;</button>
-              &nbsp;
-              <button class="control" data-on:click="@post('/processes/signal/CONT', {{contentType: 'json'}})" title="Resume selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x23F5;</button>
-              <button class="control" data-on:click="@post('/processes/signal/STOP', {{contentType: 'json'}})" title="Pause selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#9208;</button>
-              &nbsp;
-              <button class="control" data-on:click="@post('/processes/signal/KILL', {{contentType: 'json'}})" title="Hard kill selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x1F571;</button>
-              &nbsp;
-              <button class="control" data-on:click="@post('/processes/signal/USR1', {{contentType: 'json'}})" title="Send USR1 signal to selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x1F464;</button>
-              <button class="control" data-on:click="@post('/processes/signal/USR2', {{contentType: 'json'}})" title="Send USR2 signal to selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x1F465;</button>
-            </div>
-            <div>
-              <input id="processes-table-filter" type="search" data-bind:search placeholder="Filter by name or state" />
-            </div>
-          </div>
-        </caption>
+    <div class="toolbar">
+      <div>
+          <button class="control" data-on:click="@post('/processes/start', {{contentType: 'json'}})" title="Start selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x23F5;</button>
+          <button class="control" data-on:click="@post('/processes/stop', {{contentType: 'json'}})" title="Stop selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x23F9;</button>
+          <button class="control" data-on:click="@post('/processes/restart', {{contentType: 'json'}})" title="Restart selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x21BA;</button>
+          &nbsp;
+          <button class="control" data-on:click="@post('/processes/signal/CONT', {{contentType: 'json'}})" title="Resume selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x23F5;</button>
+          <button class="control" data-on:click="@post('/processes/signal/STOP', {{contentType: 'json'}})" title="Pause selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#9208;</button>
+          &nbsp;
+          <button class="control" data-on:click="@post('/processes/signal/KILL', {{contentType: 'json'}})" title="Hard kill selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x1F571;</button>
+          &nbsp;
+          <button class="control" data-on:click="@post('/processes/signal/USR1', {{contentType: 'json'}})" title="Send USR1 signal to selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x1F464;</button>
+          <button class="control" data-on:click="@post('/processes/signal/USR2', {{contentType: 'json'}})" title="Send USR2 signal to selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x1F465;</button>
+      </div>
+      <div>
+        <input id="processes-table-filter" type="search" data-bind:search placeholder="Filter by name or state" />
+      </div>
+    </div>
+    <div class="processes-table-container">
+      <table id="processes-table" class="processes-table" data-init="@get('/processes/table/stream')">
         <thead id="processes-table-head"></thead>
         <tbody id="processes-table-body"></tbody>
         <tfoot id="processes-table-foot"></tfoot>
@@ -173,7 +171,7 @@ TABLE_COLUMNS = (
 TABLE_ROW = """\
 <tr data-show="'{full_name}'.includes($search) || '{state[state_name]}'.includes($search)" id="processes-table-{full_name}">
   <td class="select"><input type="checkbox" data-bind="processes.{full_name}"></td>
-  <td class="state {state[state_name]}">{state[state_name]}</td>
+  <td><div class="state {state[state_name]}">{state[state_name]}</div></td>
   <td class="name">{name}</td>
   <td class="group">{config[group]}</td>
   <td class="location">{config[aiovisor]}</td>
