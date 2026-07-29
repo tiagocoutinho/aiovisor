@@ -333,6 +333,10 @@ async def processes_table_stream(request):
 
     async with sse_response(request) as sse:
         procs_info = await aiovisor.processes_info()
+        for program in procs_info:
+            remote = program["aiovisor"]
+            programs = remote_programs.setdefault(remote, [])
+            programs.append(program["full_name"])
         await datastar_patch_elements(
             sse, render_processes_table(procs_info, "name", "a")
         )
