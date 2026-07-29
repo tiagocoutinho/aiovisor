@@ -54,5 +54,7 @@ class AIOVisor:
         return await response.json()
 
     async def process_action(self, action, *args):
-        response = await self.client.post(f"{self.api}/process/{action}/{'/'.join(args)}")
+        response = await self.client.post(
+            f"{self.api}/process/{action}/{'/'.join(args)}"
+        )
         return await response.json()

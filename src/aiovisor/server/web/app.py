@@ -67,7 +67,7 @@ PAGE = """\
         <tfoot id="processes-table-foot"></tfoot>
       </table>
     </div>
-    <div><span id="messages"></span></div>
+    <div class="log"><span id="messages"></span></div>
   </main>
 </body>
 
@@ -169,7 +169,7 @@ TABLE_COLUMNS = (
 )
 
 TABLE_ROW = """\
-<tr data-show="'{full_name}'.includes($search) || '{state[state_name]}'.includes($search)" id="processes-table-{full_name}">
+<tr data-show="'{full_name}'.includes($search) || '{state[state_name]}'.includes($search)" id="{id}">
   <td class="select"><input type="checkbox" data-bind="processes.{full_name}"></td>
   <td><div class="state {state[state_name]}">{state[state_name]}</div></td>
   <td class="name">{name}</td>
@@ -232,6 +232,7 @@ def render_processes_table_row(proc):
     can_kill = "" if state.is_killable else "disabled"
     start_time_js = human_date_js(proc["state"]["start_time"])
     stop_time_js = human_date_js(proc["state"]["stop_time"])
+    id = "processes-table-" + full_name.replace(":", "-")
     return TABLE_ROW.format(
         start_button=btn,
         can_stop=can_stop,
@@ -240,6 +241,7 @@ def render_processes_table_row(proc):
         start_time=start_time_js,
         stop_time=stop_time_js,
         pid=proc["state"]["pid"] or "---",
+        id=id,
         **proc,
     )
 
@@ -289,17 +291,45 @@ async def processes_table_stream(request):
         except Exception:
             log.exception("processes table stream: process event")
 
+    remote_errors = set()
+    remote_programs = {}
+
+    async def on_remote_error(name):
+        if name in remote_errors:
+            return
+        remote_errors.add(name)
+        text = ReplyMessage(f"Remote {name} is offline", "error")
+        await sse.send(text, event=DATASTAR_PATCH_ELEMENTS)
+        for program in remote_programs.get(name, ()):
+            program = program.replace(":", "-")
+            text = f"selector #processes-table-{program}\nmode remove"
+            await sse.send(text, event=DATASTAR_PATCH_ELEMENTS)
+
+    async def on_remote_changed(name):
+        if name in remote_errors:
+            text = ReplyMessage(f"Remote {name} is online", "success")
+            await sse.send(text, event=DATASTAR_PATCH_ELEMENTS)
+            remote_errors.remove(name)
+        rows = await aiovisor.processes_info()
+        remote_programs[name] = [
+            row["full_name"] for row in rows if row["aiovisor"] == name
+        ]
+        text = render_processes_table_body(rows, "name", "a")
+        await datastar_patch_elements(sse, text)
+
     @remote_changed.connect
-    async def remote_event(sender, info):
+    async def on_remote_event(sender, info=None, error=None):
+        name = sender.name
         try:
-            rows = await aiovisor.processes_info()
-            text = render_processes_table_body(rows, "name", "a")
-            await datastar_patch_elements(sse, text)
+            if error:
+                await on_remote_error(sender.name)
+            else:
+                await on_remote_changed(sender.name)
         except ClientError:
-            log.warning(f"processes table stream: client closed connection")
+            log.warning(f"processes table remote stream: client closed connection")
             finished.set()
         except Exception:
-            log.exception("processes table stream: remote event")
+            log.exception("processes table remote stream: remote event")
 
     async with sse_response(request) as sse:
         procs_info = await aiovisor.processes_info()

@@ -27,20 +27,26 @@ async def remote_stream(remote):
     log.info("Streaming from remote %s", remote.name)
     async for event in remote.stream():
         if event["event"] == "process":
-            event["data"]["state"]["state"] = process.ProcessState(event["data"]["state"]["state"])
+            event["data"]["state"]["state"] = process.ProcessState(
+                event["data"]["state"]["state"]
+            )
             await process.info_changed.send_async(None, info=event["data"])
 
 
 async def remote_task(remote):
+    errors, info = 0, None
     while True:
         log.info("Connecting to remote %s", remote.name)
         try:
             info = await remote.info()
+            errors = 0
             await remote_changed.send_async(remote, info=info)
             await remote_stream(remote)
         except Exception as error:
-            log.warning("Remote error: %s", error)
-            await asyncio.sleep(5)
+            log.warning("Remote error (%d): %s", errors, error)
+            await remote_changed.send_async(remote, info=info, error=error)
+            errors += 1
+            await asyncio.sleep(min(errors, 5))
 
 
 class AIOVisor:
@@ -56,12 +62,15 @@ class AIOVisor:
         self.remote_map = {}
         remote_changed.connect(self._update_remotes)
 
-    async def _update_remotes(self, sender, info):
-        self.remote_map[info["name"]] = sender
+    async def _update_remotes(self, sender, info=None, error=None):
+        name = info["name"] if info else sender.name
+        self.remote_map[name] = sender
 
     def _on_child_changed(self):
         with contextlib.suppress(ChildProcessError):
-            while info := os.waitid(os.P_ALL, 0, os.WCONTINUED | os.WEXITED | os.WSTOPPED | os.WNOHANG):
+            while info := os.waitid(
+                os.P_ALL, 0, os.WCONTINUED | os.WEXITED | os.WSTOPPED | os.WNOHANG
+            ):
                 for proc in self.local_procs.values():
                     if proc.pid == info.si_pid:
                         asyncio.create_task(proc.update(info))
@@ -124,6 +133,14 @@ class AIOVisor:
             except Exception as error:
                 log.info("Skipped remote %s. Reason: %r", remote.name, error)
         return info
+
+    async def remote_processes_info(self, name):
+        remote = self.remotes[name]
+        try:
+            return await remote.processes_info()
+        except Exception as error:
+            log.info("Skipped remote %s. Reason: %r", remote.name, error)
+            return []
 
     async def process_action(self, action, full_name, *args):
         remote, name = full_name.split(":", 1)

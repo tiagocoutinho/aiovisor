@@ -7,14 +7,12 @@ import resource
 import signal
 import subprocess
 
-
 try:
     import psutil
 except ModuleNotFoundError:
     psutil = None
 
 from ..util import is_posix, Signal, log, AIOVisorError
-
 
 PSUTIL_ATTRS = (
     "cmdline",
@@ -309,14 +307,18 @@ class Process:
             proc.terminate()
 
         event = asyncio.Event()
+
         async def on_change(p, old_state, new_state):
             event.set()
+
         self.state_changed.connect(on_change, sender=self)
         timeout = self.config["stopwaitsecs"]
         try:
             await asyncio.wait_for(event.wait(), timeout=timeout)
         except TimeoutError:
-            self.log.warning("Refused to stop in %g seconds. Going in for the kill", timeout)
+            self.log.warning(
+                "Refused to stop in %g seconds. Going in for the kill", timeout
+            )
             await self._kill()
         else:
             end_stop_time = time.monotonic()
@@ -343,7 +345,7 @@ class Process:
             self._start_task = None
         await self.change_state(ProcessState.Stopping)
         proc.kill()
-        
+
         self.log.info("Killed")
 
     async def signal(self, signame):
