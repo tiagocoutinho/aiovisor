@@ -17,9 +17,6 @@ class AIOVisor:
         self.api = f"{base_url}/api"
         self.client = session()
 
-    async def aclose(self):
-        await self.client.aclose()
-
     async def stream(self):
         async with self.client.get(f"{self.api}/stream", timeout=None) as response:
             event = {}

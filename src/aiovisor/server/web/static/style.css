@@ -120,7 +120,7 @@ button.sort:disabled {
 }
 
 .processes-table th.state {
-  min-width: 80px;
+  min-width: 100px;
 }
 
 .processes-table th.controls {
