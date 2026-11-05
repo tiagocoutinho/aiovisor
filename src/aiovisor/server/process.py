@@ -167,7 +167,7 @@ class Process:
             resource.setrlimit(res, (value, hard))
 
     def _create_process_args(self):
-        if self.config["shell"]:
+        if shell := self.config["shell"]:
             args = [self.config["command_line"]]
         else:
             args = self.config["command"]
@@ -175,6 +175,9 @@ class Process:
             env=self.config["environment"],
             cwd=self.config["directory"],
             close_fds=True,
+            shell=shell,
+            universal_newlines=False,
+            bufsize=0,
         )
         if is_posix:
             kwargs["start_new_session"] = True
@@ -186,12 +189,8 @@ class Process:
 
     async def _create_process(self):
         args, kwargs = self._create_process_args()
-        if self.config["shell"]:
-            create = asyncio.create_subprocess_shell
-        else:
-            create = asyncio.create_subprocess_exec
         try:
-            return await create(*args, **kwargs)
+            return subprocess.Popen(args, **kwargs)
         except FileNotFoundError as error:
             self.log.error("Cannot start program: %r", error)
             self.last_return = f"{error.strerror}: {error.filename}"
