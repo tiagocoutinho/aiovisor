@@ -61,20 +61,27 @@ class AIOVisor:
         self.local_procs = {}
         self.remote_map = {}
         remote_changed.connect(self._update_remotes)
+        self.running = {}
+        process.info_changed.connect(self._update_process)
 
     async def _update_remotes(self, sender, info=None, error=None):
         name = info["name"] if info else sender.name
         self.remote_map[name] = sender
+
+    async def _update_process(self, sender, info):
+        if (pid := sender.pid) is None:
+            return
+        self.running[pid] = sender
 
     def _on_child_changed(self):
         with contextlib.suppress(ChildProcessError):
             while info := os.waitid(
                 os.P_ALL, 0, os.WCONTINUED | os.WEXITED | os.WSTOPPED | os.WNOHANG
             ):
-                for proc in self.local_procs.values():
-                    if proc.pid == info.si_pid:
-                        asyncio.create_task(proc.update(info))
-                        break
+                exited = info.si_code in (os.CLD_EXITED, os.CLD_KILLED)
+                func = self.running.pop if exited else self.running.get
+                if proc := func(info.si_pid, None):
+                    asyncio.create_task(proc.update(info))
 
     def info(self):
         return dict(
@@ -95,7 +102,9 @@ class AIOVisor:
             if cfg["autostart"]
         }
         loop = asyncio.get_event_loop()
-        loop.add_signal_handler(signal.SIGCHLD, self._on_child_changed)
+
+        if util.is_posix:
+            loop.add_signal_handler(signal.SIGCHLD, self._on_child_changed)
 
         starts = (proc.start() for proc in self.local_procs.values())
         await asyncio.gather(*starts)
@@ -110,7 +119,9 @@ class AIOVisor:
             remote.task.cancel()
         remote_closes = (remote.client.close() for remote in self.remotes.values())
         await asyncio.gather(*local_stops, *remote_closes)
-        asyncio.get_event_loop().remove_signal_handler(signal.SIGCHLD)
+
+        if util.is_posix:
+            asyncio.get_event_loop().remove_signal_handler(signal.SIGCHLD)
         await self.change_state(State.Stopped)
 
     async def change_state(self, state):
