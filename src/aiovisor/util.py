@@ -11,7 +11,7 @@ __all__ = ["signal", "Signal", "log", "is_posix"]
 log = logging.getLogger(__package__)
 
 
-is_posix = os.name == "posix"
+is_posix = False # os.name == "posix"
 py_ver = sys.version_info[:2]
 
 
