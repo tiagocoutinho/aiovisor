@@ -46,7 +46,39 @@ async def remote_task(remote):
             log.warning("Remote error (%d): %s", errors, error)
             await remote_changed.send_async(remote, info=info, error=error)
             errors += 1
-            await asyncio.sleep(min(errors, 5))
+            await asyncio.sleep(min(errors, 3))
+
+
+class PosixMonitor:
+
+    def __init__(self):
+        self.running = {}
+
+    def start(self):
+        process.Process.state_changed.connect(self._on_process_changed)
+        loop = asyncio.get_event_loop()
+        loop.add_signal_handler(signal.SIGCHLD, self._on_child_changed)
+
+    def stop(self):
+        loop = asyncio.get_event_loop()
+        loop.remove_signal_handler(signal.SIGCHLD)
+        process.Process.state_changed.disconnect(self._on_process_changed)
+
+    async def _on_process_changed(self, sender, **kwargs):
+        if (pid := sender.pid) is None:
+            return
+        self.running[pid] = sender
+
+    def _on_child_changed(self):
+        with contextlib.suppress(ChildProcessError):
+            while info := os.waitid(
+                os.P_ALL, 0, os.WCONTINUED | os.WEXITED | os.WSTOPPED | os.WNOHANG
+            ):
+                exited = info.si_code in (os.CLD_EXITED, os.CLD_KILLED)
+                func = self.running.pop if exited else self.running.get
+                if proc := func(info.si_pid, None):
+                    coro = process.child_changed.send_async(proc, info=info)
+                    asyncio.create_task(coro)
 
 
 class AIOVisor:
@@ -61,27 +93,11 @@ class AIOVisor:
         self.local_procs = {}
         self.remote_map = {}
         remote_changed.connect(self._update_remotes)
-        self.running = {}
-        process.info_changed.connect(self._update_process)
+        self._monitor = PosixMonitor()
 
     async def _update_remotes(self, sender, info=None, error=None):
         name = info["name"] if info else sender.name
         self.remote_map[name] = sender
-
-    async def _update_process(self, sender, info):
-        if (pid := sender.pid) is None:
-            return
-        self.running[pid] = sender
-
-    def _on_child_changed(self):
-        with contextlib.suppress(ChildProcessError):
-            while info := os.waitid(
-                os.P_ALL, 0, os.WCONTINUED | os.WEXITED | os.WSTOPPED | os.WNOHANG
-            ):
-                exited = info.si_code in (os.CLD_EXITED, os.CLD_KILLED)
-                func = self.running.pop if exited else self.running.get
-                if proc := func(info.si_pid, None):
-                    asyncio.create_task(proc.update(info))
 
     def info(self):
         return dict(
@@ -101,10 +117,8 @@ class AIOVisor:
             for name, cfg in programs.items()
             if cfg["autostart"]
         }
-        loop = asyncio.get_event_loop()
 
-        if util.is_posix:
-            loop.add_signal_handler(signal.SIGCHLD, self._on_child_changed)
+        self._monitor.start()
 
         starts = (proc.start() for proc in self.local_procs.values())
         await asyncio.gather(*starts)
@@ -120,8 +134,7 @@ class AIOVisor:
         remote_closes = (remote.client.close() for remote in self.remotes.values())
         await asyncio.gather(*local_stops, *remote_closes)
 
-        if util.is_posix:
-            asyncio.get_event_loop().remove_signal_handler(signal.SIGCHLD)
+        self._monitor.stop()
         await self.change_state(State.Stopped)
 
     async def change_state(self, state):
