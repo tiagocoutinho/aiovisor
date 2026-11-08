@@ -223,8 +223,8 @@ def render_processes_table_row(proc):
         text = START
     else:
         paused = state == ProcessState.Paused
-        sig = "CONT" if paused else "STOP"
-        post = f"/process/signal/{full_name}/{sig}"
+        action = "resume" if paused else "suspend"
+        post = f"/process/{action}/{full_name}"
         tooltip = "Resume execution" if paused else "Pause the program"
         text = START if paused else PAUSE
     btn = f"""<button class="control" data-on:click=\"@post('{post}', {{filterSignals: {{exclude: '.*'}}}})\" title="{tooltip}">{text}</button>"""

@@ -134,7 +134,7 @@ class Process:
 
     @property
     def pid(self):
-        if self.is_running:
+        if self.proc:
             return self.proc.pid
 
     def info(self):
@@ -333,6 +333,18 @@ class Process:
             raise AIOVisorError(f"{self.name} is not running!")
         sig = signal.Signals[f"SIG{signame}"]
         self.proc.send_signal(sig)
+
+    async def suspend(self):
+        if self.state == ProcessState.Paused:
+            raise AIOVisorError(f"{self.name} already paused!")
+        if self.state != ProcessState.Running:
+            raise AIOVisorError(f"Cannot pause {self.name} when it is {self.state.name}!")
+        self.proc.suspend()
+
+    async def resume(self):
+        if self.state != ProcessState.Paused:
+            raise AIOVisorError(f"Cannot resume {self.name} when it is {self.state.name}!")
+        self.proc.resume()
 
 
 @Process.state_changed.connect
