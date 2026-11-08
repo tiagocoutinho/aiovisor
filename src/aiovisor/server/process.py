@@ -223,6 +223,18 @@ class Process:
         self._attempt = 0
         self._start_task = asyncio.create_task(self._start())
 
+    async def _wait_for_state_change(self, timeout):
+        event = asyncio.Event()
+        async def on_change_event(sender, **kwargs): event.set()
+        self.state_changed.connect(on_change_event, sender=self)
+        try:
+            async with asyncio.timeout(timeout):
+                await event.wait()
+        except TimeoutError:
+            self.state_changed.disconnect(on_change_event)
+            return False
+        return True
+
     async def _start(self):
         config = self.config
         attempts = config["startretries"] + 1
@@ -243,20 +255,9 @@ class Process:
                 self.last_return = str(error)
             self.start_time = time.time()
             await self.change_state(ProcessState.Starting)
-            if startsecs:
-                event = asyncio.Event()
-                async def on_change_event(sender, **kwargs): event.set()
-                self.state_changed.connect(on_change_event, sender=self)
-                try:
-                    async with asyncio.timeout(startsecs):
-                        await event.wait()
-                except TimeoutError:
-                    self.state_changed.disconnect(on_change_event)
-                    del event
-                    break
-                else:
-                    if self.state == ProcessState.Fatal:
-                        break
+            happened = (await self._wait_for_state_change(startsecs)) if startsecs else False
+            if not happened or self.state == ProcessState.Fatal:
+                break
         self._start_task = None
 
         if self.state != ProcessState.Starting:
@@ -293,23 +294,15 @@ class Process:
             self._start_task = None
         await self.change_state(ProcessState.Stopping)
         proc.send_signal(self.config["stopsignal"])
-        event = asyncio.Event()
-
-        async def on_change(p, old_state, new_state):
-            event.set()
-
-        self.state_changed.connect(on_change, sender=self)
         timeout = self.config["stopwaitsecs"]
-        try:
-            await asyncio.wait_for(event.wait(), timeout=timeout)
-        except TimeoutError:
+        if await self._wait_for_state_change(timeout):
+            end_stop_time = time.monotonic()
+            self.log.info("Stopped (took %g seconds)", end_stop_time - start_stop_time)
+        else:
             self.log.warning(
                 "Refused to stop in %g seconds. Going in for the kill", timeout
             )
             await self._kill()
-        else:
-            end_stop_time = time.monotonic()
-            self.log.info("Stopped (took %g seconds)", end_stop_time - start_stop_time)
 
     async def kill(self):
         if self.state == ProcessState.Stopped:
@@ -321,15 +314,15 @@ class Process:
         await self._kill()
 
     async def _kill(self):
+        if self._start_task:
+            self._start_task.cancel()
+            self._start_task = None
         if self.state == ProcessState.Backoff:
             await self.change_state(ProcessState.Stopped)
             return
         proc = self.proc
         if proc is None or proc.returncode is not None:
             return
-        if self._start_task:
-            self._start_task.cancel()
-            self._start_task = None
         await self.change_state(ProcessState.Stopping)
         proc.kill()
 
