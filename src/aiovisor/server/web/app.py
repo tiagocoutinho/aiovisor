@@ -40,7 +40,7 @@ PAGE = """\
       <a href="#" class="navbar-logo">{title}</a>
     </div>
   </nav>
-  <main data-signals="{{checkall: false, processes: {{}} }}">
+  <main data-signals="{{checkall: false, processes: {{}}, proc_modal_open: false, proc_modal_name: '' }}">
     <div class="content">
       <div class="toolbar">
         <div>
@@ -69,6 +69,20 @@ PAGE = """\
         </div>
         <div class="log"><span id="messages"></span></div>
       </div>
+    </div>
+
+    <!-- Process Info Modal -->
+    <div class="modal-overlay" data-show="$proc_modal_open" data-on:click="$proc_modal_open = false" data-on:keydown.window="if(evt.key==='Escape') $proc_modal_open = false">
+      <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="modal-title" data-on:click="evt.stopPropagation()">
+        <div class="modal-header">
+          <h2 id="modal-title" class="modal-title">Process Info</h2>
+          <button class="modal-close" data-on:click="$proc_modal_open = false" title="Close" aria-label="Close">&#x2715;</button>
+        </div>
+        <div class="modal-body">
+          <div id="proc-modal-content"></div>
+        </div>
+      </div>
+    </div>
   </main>
 </body>
 
@@ -186,6 +200,8 @@ TABLE_ROW = """\
     <button class="control" data-on:click="@post('/process/restart/{full_name}', {{filterSignals: {{exclude: '.*'}}}})" {can_restart} title="Restart the program">&#x21BA;</button>
     &nbsp;
     <button class="control" data-on:click="@post('/process/signal/{full_name}/KILL', {{filterSignals: {{exclude: '.*'}}}})" {can_kill} title="Hard kill the program">&#x1F571;</button>
+    &nbsp;
+    <button class="control" data-on:click="$proc_modal_open = true; @get('/process/info/{full_name}', {{filterSignals: {{exclude: '.*'}}}})" title="Show process details">&#x2139;</button>
   </td>
 </tr>
 """
@@ -364,6 +380,124 @@ async def process_do(request):
     name = request.match_info["full_name"]
     args = [request.match_info["arg"]] if "arg" in request.match_info else []
     return await aiovisor.process_action(action, name, *args)
+
+
+INFO_ROW = "      <tr><th>{key}</th><td>{value}</td></tr>"
+INFO_SECTION = """\
+    <tr class="info-section-header"><td colspan="2">{title}</td></tr>
+{rows}"""
+INFO_OPEN_FILE_ROW = "        <li><code>{path}</code> <span class=\"info-fd\">(fd {fd})</span></li>"
+
+ABSENT = "---"
+
+
+def _info_rows(pairs):
+    return "\n".join(INFO_ROW.format(key=k, value=v) for k, v in pairs)
+
+
+def _info_section(title, pairs):
+    return INFO_SECTION.format(title=title, rows=_info_rows(pairs))
+
+
+def _ps_value(raw, fmt=None):
+    """Return fmt(raw) when raw is not None, else ABSENT. 0 is a valid value."""
+    if raw is None:
+        return ABSENT
+    return fmt(raw) if fmt else str(raw)
+
+
+def render_process_info_panel(proc):
+    state = proc["state"]
+    ps = proc.get("ps", {})
+    cfg = proc["config"]
+
+    stopsignal = cfg.get("stopsignal")
+    stopsignal_text = stopsignal.name if hasattr(stopsignal, "name") else value_to_text(stopsignal)
+    cmd = cfg.get("command_line") or " ".join(cfg.get("command", []))
+
+    # --- Identity section ---
+    identity = _info_section("Identity", [
+        ("Name", proc["name"]),
+        ("Full Name", proc["full_name"]),
+        ("Group", value_to_text(cfg.get("group"))),
+        ("Location", value_to_text(cfg.get("aiovisor"))),
+    ])
+
+    # --- Status section ---
+    status_section = _info_section("Status", [
+        ("State", f'<div class="state {state["state_name"]}">{state["state_name"]}</div>'),
+        ("PID", value_to_text(state["pid"])),
+        ("Last Return", value_to_text(state["last_return"])),
+        ("Last Started", f'<span data-text="{human_date_js(state["start_time"])}"></span>'),
+        ("Last Stopped", f'<span data-text="{human_date_js(state["stop_time"])}"></span>'),
+    ])
+
+    # --- Configuration section ---
+    config_section = _info_section("Configuration", [
+        ("Command", f"<code>{value_to_text(cmd)}</code>"),
+        ("Working Dir", f"<code>{value_to_text(cfg.get('directory'))}</code>"),
+        ("Auto Start", value_to_text(cfg.get("autostart"))),
+        ("Auto Restart", value_to_text(cfg.get("autorestart"))),
+        ("Exit Codes", value_to_text(cfg.get("exitcodes"))),
+        ("Start Retries", value_to_text(cfg.get("startretries"))),
+        ("Start Seconds", value_to_text(cfg.get("startsecs"))),
+        ("Stop Signal", stopsignal_text),
+        ("Stop Wait Secs", value_to_text(cfg.get("stopwaitsecs"))),
+        ("User", value_to_text(cfg.get("user"))),
+        ("Shell", value_to_text(cfg.get("shell"))),
+        ("Environment", value_to_text(cfg.get("environment"))),
+    ])
+
+    # --- Live process section (psutil) ---
+    mem = ps.get("memory_full_info") or {}
+    cpu = ps.get("cpu_times") or {}
+    ctx = ps.get("num_ctx_switches") or {}
+
+    ps_section = _info_section("Live Process Info", [
+        ("Executable", _ps_value(ps.get("exe"), lambda v: f"<code>{v}</code>")),
+        ("OS Cmdline", _ps_value(ps.get("cmdline"), lambda v: f"<code>{' '.join(v)}</code>")),
+        ("CWD (live)", _ps_value(ps.get("cwd"), lambda v: f"<code>{v}</code>")),
+        ("Username", _ps_value(ps.get("username"))),
+        ("Create Time", _ps_value(ps.get("create_time"), lambda v: f'<span data-text="{human_date_js(v)}"></span>')),
+        ("OS Status", _ps_value(ps.get("status"))),
+        ("RSS", _ps_value(mem.get("rss"), human_bytes)),
+        ("VMS", _ps_value(mem.get("vms"), human_bytes)),
+        ("USS", _ps_value(mem.get("uss"), human_bytes)),
+        ("Memory %", _ps_value(ps.get("memory_percent"), lambda v: f"{v:.1f}%")),
+        ("CPU User Time", _ps_value(cpu.get("user"), lambda v: f"{v:.2f}s")),
+        ("CPU System Time", _ps_value(cpu.get("system"), lambda v: f"{v:.2f}s")),
+        ("CPU %", _ps_value(ps.get("cpu_percent"), lambda v: f"{v:.1f}%")),
+        ("Threads", _ps_value(ps.get("num_threads"))),
+        ("Open FDs", _ps_value(ps.get("num_fds"))),
+        ("Ctx Switches (vol)", _ps_value(ctx.get("voluntary"))),
+        ("Ctx Switches (invol)", _ps_value(ctx.get("involuntary"))),
+    ])
+
+    sections = "\n".join(s for s in [identity, status_section, config_section, ps_section] if s)
+    return f"""\
+<div id="proc-modal-content">
+  <table class="info-table">
+    <tbody>
+{sections}
+    </tbody>
+  </table>
+</div>
+"""
+
+
+@routes.get("/process/info/{full_name}")
+async def html_process_info(request):
+    aiovisor = request.app[supervisor]
+    full_name = request.match_info["full_name"]
+    procs_info = await aiovisor.processes_info()
+    proc = next((p for p in procs_info if p["full_name"] == full_name), None)
+    async with sse_response(request) as sse:
+        if proc is None:
+            text = f'<div id="proc-modal-content"><p class="error">Process "{full_name}" not found.</p></div>'
+        else:
+            text = render_process_info_panel(proc)
+        await datastar_patch_elements(sse, text)
+    return sse
 
 
 @routes.post("/process/{action}/{full_name}")

@@ -13,16 +13,19 @@ from ..util import Signal, log, AIOVisorError
 
 PSUTIL_ATTRS = (
     "cmdline",
+    "cpu_percent",
     "cpu_times",
     "create_time",
     "cwd",
     "exe",
     "memory_full_info",
+    "memory_percent",
     "name",
     "num_ctx_switches",
     "num_fds",
     "num_threads",
-    "open_files",
+    "status",
+    "username",
 )
 
 
