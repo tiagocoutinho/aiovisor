@@ -1,9 +1,7 @@
 import asyncio
-import contextlib
 import enum
 import functools
 import os
-import signal
 import socket
 import time
 
@@ -49,52 +47,6 @@ async def remote_task(remote):
             await asyncio.sleep(min(errors, 3))
 
 
-class BaseMonitor:
-    def __init__(self):
-        self.running = {}
-
-    def start(self):
-        process.Process.state_changed.connect(self._on_process_changed)
-
-    def stop(self):
-        process.Process.state_changed.disconnect(self._on_process_changed)
-
-    async def _on_process_changed(self, sender, **kwargs):
-        if (pid := sender.pid) is None:
-            return
-        self.running[pid] = sender
-
-
-class PosixMonitor(BaseMonitor):
-    def start(self):
-        super().start()
-        loop = asyncio.get_event_loop()
-        loop.add_signal_handler(signal.SIGCHLD, self._on_child_changed)
-
-    def stop(self):
-        loop = asyncio.get_event_loop()
-        loop.remove_signal_handler(signal.SIGCHLD)
-        super().stop()
-
-    def _on_child_changed(self):
-        with contextlib.suppress(ChildProcessError):
-            while info := os.waitid(
-                os.P_ALL, 0, os.WCONTINUED | os.WEXITED | os.WSTOPPED | os.WNOHANG
-            ):
-                code = process.ProcessEvent.from_posix(info.si_code)
-                exited = info.si_code in (os.CLD_EXITED, os.CLD_KILLED)
-                func = self.running.pop if exited else self.running.get
-                if proc := func(info.si_pid, None):
-                    status = info.si_status
-                    coro = process.child_changed.send_async(
-                        proc, code=code, status=status
-                    )
-                    asyncio.create_task(coro)
-
-
-Monitor = PosixMonitor if util.use_posix else BaseMonitor
-
-
 class AIOVisor:
     def __init__(self, config):
         self.config = config
@@ -107,7 +59,6 @@ class AIOVisor:
         self.local_procs = {}
         self.remote_map = {}
         remote_changed.connect(self._update_remotes)
-        self._monitor = Monitor()
 
     async def _update_remotes(self, sender, info=None, error=None):
         name = info["name"] if info else sender.name
@@ -131,9 +82,6 @@ class AIOVisor:
             for name, cfg in programs.items()
             if cfg["autostart"]
         }
-
-        self._monitor.start()
-
         starts = (proc.start() for proc in self.local_procs.values())
         await asyncio.gather(*starts)
         for remote in self.remotes.values():
@@ -147,8 +95,6 @@ class AIOVisor:
             remote.task.cancel()
         remote_closes = (remote.client.close() for remote in self.remotes.values())
         await asyncio.gather(*local_stops, *remote_closes)
-
-        self._monitor.stop()
         await self.change_state(State.Stopped)
 
     async def change_state(self, state):

@@ -123,7 +123,7 @@ async def create_process(config, preexec_fn=None):
     )
 
 
-class PosixProcess:
+class Process:
     state_changed = Signal()
 
     def __init__(self, name, config):
@@ -138,7 +138,6 @@ class PosixProcess:
         self.last_returncode = None
         self.last_return = "---"
         self._attempt = 0
-        self._start_task = None
         child_changed.connect(Process._on_child_changed, sender=self)
 
     def __getattr__(self, name):
@@ -154,7 +153,7 @@ class PosixProcess:
         if proc is None or proc.returncode is not None:
             self.psutil = None
         else:
-            self.psutil = proc
+            self.psutil = psutil.Process(proc.pid)
 
     @property
     def full_name(self):
@@ -255,150 +254,21 @@ class PosixProcess:
                 f"{self.name} not in startable state (is {self.state.name})"
             )
         self._attempt = 0
-        self._start_task = asyncio.create_task(self._start())
+        asyncio.create_task(self._start())
 
     async def _wait_for_state_change(self, timeout):
-        event = asyncio.Event()
-
-        async def on_change_event(sender, **kwargs):
-            event.set()
-
-        self.state_changed.connect(on_change_event, sender=self)
-        try:
-            async with asyncio.timeout(timeout):
-                await event.wait()
-        except TimeoutError:
-            self.state_changed.disconnect(on_change_event)
+        if self.proc is None:
             return False
+        try:
+            exit_code = await asyncio.wait_for(self.proc.wait(), timeout)
+        except TimeoutError:
+            return False
+        status = ProcessEvent.Exited
+        if util.is_posix and exit_code < 0:
+            exit_code = -exit_code
+            status = ProcessEvent.Killed
+        await self._on_child_changed(status, exit_code)
         return True
-
-    async def _create_process(self):
-        return await create_process(self.config, self._pre_exec)
-
-    async def _start(self):
-        attempts = self.config["startretries"] + 1
-        startsecs = self.config["startsecs"]
-
-        while True:
-            if self._attempt:
-                await asyncio.sleep(self._attempt)
-            self._attempt += 1
-            self.log.info("Starting (attempt %d of %d)", self._attempt, attempts)
-            try:
-                self.proc = await self._create_process()
-            except FileNotFoundError as error:
-                self.log.error("Cannot start program: %r", error)
-                self.last_return = f"{error.strerror}: {error.filename}"
-            except Exception as error:
-                self.log.error("Cannot start program: %r", error)
-                self.last_return = str(error)
-            self.start_time = time.time()
-            await self.change_state(ProcessState.Starting)
-            happened = (
-                (await self._wait_for_state_change(startsecs)) if startsecs else False
-            )
-            if not happened or self.state == ProcessState.Fatal:
-                break
-
-        if self.state != ProcessState.Starting:
-            return
-
-        self.log.info("Successfull start")
-        await self.change_state(ProcessState.Running)
-
-    async def restart(self):
-        if self.state.is_stoppable:
-            await self.stop()
-        await self.start()
-
-    async def stop(self):
-        if self.state == ProcessState.Stopped:
-            raise AIOVisorError(f"{self.name} already stopped!")
-        if not self.state.is_stoppable:
-            raise AIOVisorError(
-                f"{self.name} not in stoppable state (is {self.state.name})"
-            )
-        if self.state == ProcessState.Backoff:
-            await self.change_state(ProcessState.Stopped)
-            return
-        return await self._stop()
-
-    async def _stop(self):
-        proc = self.proc
-        if proc is None or proc.returncode is not None:
-            return
-        start_stop_time = time.monotonic()
-        self.log.info("Sending stop...")
-        if self._start_task and self.state == ProcessState.Starting:
-            self._start_task.cancel()
-            self._start_task = None
-        await self.change_state(ProcessState.Stopping)
-        proc.send_signal(self.config["stopsignal"])
-        timeout = self.config["stopwaitsecs"]
-        if await self._wait_for_state_change(timeout):
-            end_stop_time = time.monotonic()
-            self.log.info("Stopped (took %g seconds)", end_stop_time - start_stop_time)
-        else:
-            self.log.warning(
-                "Refused to stop in %g seconds. Going in for the kill", timeout
-            )
-            await self._kill()
-
-    async def kill(self):
-        if self.state == ProcessState.Stopped:
-            raise AIOVisorError(f"{self.name} already stopped!")
-        if not self.state.is_stoppable:
-            raise AIOVisorError(
-                f"{self.name} not in stoppable state (is {self.state.name})"
-            )
-        await self._kill()
-
-    async def _kill(self):
-        if self._start_task:
-            self._start_task.cancel()
-            self._start_task = None
-        if self.state == ProcessState.Backoff:
-            await self.change_state(ProcessState.Stopped)
-            return
-        proc = self.proc
-        if proc is None or proc.returncode is not None:
-            return
-        await self.change_state(ProcessState.Stopping)
-        proc.kill()
-
-        self.log.info("Killed")
-
-    async def signal(self, signame):
-        if not self.state.is_running:
-            raise AIOVisorError(f"{self.name} is not running!")
-        sig = signal.Signals[f"SIG{signame}"]
-        self.proc.send_signal(sig)
-
-    async def suspend(self):
-        if self.state == ProcessState.Paused:
-            raise AIOVisorError(f"{self.name} already paused!")
-        if self.state != ProcessState.Running:
-            raise AIOVisorError(
-                f"Cannot pause {self.name} when it is {self.state.name}!"
-            )
-        self.psutil.suspend()
-
-    async def resume(self):
-        if self.state != ProcessState.Paused:
-            raise AIOVisorError(
-                f"Cannot resume {self.name} when it is {self.state.name}!"
-            )
-        self.psutil.resume()
-
-
-class AsyncIOProcess(PosixProcess):
-    @PosixProcess.proc.setter
-    def proc(self, proc):
-        self._proc = proc
-        if proc is None or proc.returncode is not None:
-            self.psutil = None
-        else:
-            self.psutil = psutil.Process(proc.pid)
 
     def _create_process_args(self):
         if shell := self.config["shell"]:
@@ -433,34 +303,118 @@ class AsyncIOProcess(PosixProcess):
             self.log.error("Cannot start program: %r", error)
             self.last_return = f"{error.strerror}: {error.filename}"
 
-    async def _wait_for_state_change(self, timeout):
-        if self.proc is None:
-            return False
-        try:
-            exit_code = await asyncio.wait_for(self.proc.wait(), timeout)
-        except TimeoutError:
-            return False
-        status = ProcessEvent.Exited
-        if util.is_posix and exit_code < 0:
-            exit_code -= exit_code
-            status = ProcessEvent.Killed
-        await self._on_child_changed(status, exit_code)
-        return True
-
     async def _start(self):
-        await super()._start()
+        attempts = self.config["startretries"] + 1
+        startsecs = self.config["startsecs"]
+
+        while True:
+            if self._attempt:
+                await asyncio.sleep(self._attempt)
+            self._attempt += 1
+            self.log.info("Starting (attempt %d of %d)", self._attempt, attempts)
+            try:
+                self.proc = await self._create_process()
+            except FileNotFoundError as error:
+                self.log.error("Cannot start program: %r", error)
+                self.last_return = f"{error.strerror}: {error.filename}"
+            except Exception as error:
+                self.log.error("Cannot start program: %r", error)
+                self.last_return = str(error)
+            self.start_time = time.time()
+            await self.change_state(ProcessState.Starting)
+            happened = (
+                (await self._wait_for_state_change(startsecs)) if startsecs else False
+            )
+            if not happened or self.state == ProcessState.Fatal:
+                break
+
+        if self.state != ProcessState.Starting:
+            return
+
+        self.log.info("Successfull start")
+        await self.change_state(ProcessState.Running)
+
         await self._wait_for_state_change(None)
 
+    async def restart(self):
+        if self.state.is_stoppable:
+            await self.stop()
+        await self.start()
+
+    async def stop(self):
+        if self.state == ProcessState.Stopped:
+            raise AIOVisorError(f"{self.name} already stopped!")
+        if not self.state.is_stoppable:
+            raise AIOVisorError(
+                f"{self.name} not in stoppable state (is {self.state.name})"
+            )
+        if self.state == ProcessState.Backoff:
+            await self.change_state(ProcessState.Stopped)
+            return
+        return await self._stop()
+
+    async def _stop(self):
+        proc = self.proc
+        if proc is None or proc.returncode is not None:
+            return
+        start_stop_time = time.monotonic()
+        self.log.info("Sending stop...")
+        await self.change_state(ProcessState.Stopping)
+        proc.send_signal(self.config["stopsignal"])
+        timeout = self.config["stopwaitsecs"]
+        if await self._wait_for_state_change(timeout):
+            end_stop_time = time.monotonic()
+            self.log.info("Stopped (took %g seconds)", end_stop_time - start_stop_time)
+        else:
+            self.log.warning(
+                "Refused to stop in %g seconds. Going in for the kill", timeout
+            )
+            await self._kill()
+
+    async def kill(self):
+        if self.state == ProcessState.Stopped:
+            raise AIOVisorError(f"{self.name} already stopped!")
+        if not self.state.is_stoppable:
+            raise AIOVisorError(
+                f"{self.name} not in stoppable state (is {self.state.name})"
+            )
+        await self._kill()
+
+    async def _kill(self):
+        if self.state == ProcessState.Backoff:
+            await self.change_state(ProcessState.Stopped)
+            return
+        proc = self.proc
+        if proc is None or proc.returncode is not None:
+            return
+        await self.change_state(ProcessState.Stopping)
+        proc.kill()
+
+        self.log.info("Killed")
+
+    async def signal(self, signame):
+        if not self.state.is_running:
+            raise AIOVisorError(f"{self.name} is not running!")
+        sig = signal.Signals[f"SIG{signame}"]
+        self.proc.send_signal(sig)
+
     async def suspend(self):
-        super().suspend()
+        if self.state == ProcessState.Paused:
+            raise AIOVisorError(f"{self.name} already paused!")
+        if self.state != ProcessState.Running:
+            raise AIOVisorError(
+                f"Cannot pause {self.name} when it is {self.state.name}!"
+            )
+        self.psutil.suspend()
         await child_changed.send_async(self, code=ProcessEvent.Suspended, status=None)
 
     async def resume(self):
-        super().resume()
+        if self.state != ProcessState.Paused:
+            raise AIOVisorError(
+                f"Cannot resume {self.name} when it is {self.state.name}!"
+            )
+        self.psutil.resume()
         await child_changed.send_async(self, code=ProcessEvent.Resumed, status=None)
-
-
-Process = PosixProcess if util.use_posix else AsyncIOProcess
 
 
 @Process.state_changed.connect
