@@ -4,7 +4,7 @@ import pathlib
 import time
 import weakref
 
-from aiohttp import web, ClientError
+from aiohttp import ClientError, web
 from aiohttp_sse import sse_response
 
 from aiovisor.server.core import AIOVisor, remote_changed
@@ -48,8 +48,8 @@ PAGE = """\
             <button class="control" data-on:click="@post('/processes/stop', {{contentType: 'json'}})" title="Stop selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x23F9;</button>
             <button class="control" data-on:click="@post('/processes/restart', {{contentType: 'json'}})" title="Restart selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x21BA;</button>
             &nbsp;
-            <button class="control" data-on:click="@post('/processes/signal/CONT', {{contentType: 'json'}})" title="Resume selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x23F5;</button>
-            <button class="control" data-on:click="@post('/processes/signal/STOP', {{contentType: 'json'}})" title="Pause selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#9208;</button>
+            <button class="control" data-on:click="@post('/processes/resume', {{contentType: 'json'}})" title="Resume selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x23F5;</button>
+            <button class="control" data-on:click="@post('/processes/suspend', {{contentType: 'json'}})" title="Pause selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#9208;</button>
             &nbsp;
             <button class="control" data-on:click="@post('/processes/signal/KILL', {{contentType: 'json'}})" title="Hard kill selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x1F571;</button>
             &nbsp;
@@ -122,13 +122,22 @@ def human_date_js(timestamp):
     return f"new Date({timestamp_ms}).toLocaleString()"
 
 
-def datastar_patch_elements(sse, elements: str, mode="outer"):
-    lines = []
-    if mode != "outer":
-        lines.append("mode {mode}")
-    lines.extend(f"elements {line}" for line in elements.splitlines())
+async def error(coro):
+    try:
+        await coro
+    except ClientError as error:
+        log.error("Connection error %s:", error)
+        return True
+    except Exception:
+        log.exception("Unexpected error")
+        return True
+    return False
 
-    return sse.send("\n".join(lines), event=DATASTAR_PATCH_ELEMENTS)
+
+def datastar_patch_elements(sse, elements: str, mode="outer"):
+    lines = [] if mode == "outer" else ["mode {mode}"]
+    lines.extend(f"elements {line}" for line in elements.splitlines())
+    return error(sse.send("\n".join(lines), event=DATASTAR_PATCH_ELEMENTS))
 
 
 def ReplyMessage(message, type):
@@ -160,7 +169,7 @@ async def index(request):
 TABLE_HEAD = """\
 <thead id="processes-table-head"><tr>
   <th scope="col" class="select">
-    <input data-bind="checkall" type="checkbox" data-on:change="@setAll($checkall, {{ include: /^processes\./ }})"/>
+    <input data-bind="checkall" type="checkbox" data-on:change="@setAll($checkall, {{ include: /^processes\\./ }})"/>
   </th>
 {columns}
   <th scope="col" class="controls">Controls</th>
@@ -303,7 +312,7 @@ async def processes_table_stream(request):
             text = render_processes_table_row(info)
             await datastar_patch_elements(sse, text)
         except ClientError:
-            log.warning(f"processes table stream: client closed connection")
+            log.warning("processes table stream: client closed connection")
             finished.set()
         except Exception:
             log.exception("processes table stream: process event")
@@ -336,14 +345,13 @@ async def processes_table_stream(request):
 
     @remote_changed.connect
     async def on_remote_event(sender, info=None, error=None):
-        name = sender.name
         try:
             if error:
                 await on_remote_error(sender.name)
             else:
                 await on_remote_changed(sender.name)
         except ClientError:
-            log.warning(f"processes table remote stream: client closed connection")
+            log.warning("processes table remote stream: client closed connection")
             finished.set()
         except Exception:
             log.exception("processes table remote stream: remote event")
@@ -386,7 +394,9 @@ INFO_ROW = "      <tr><th>{key}</th><td>{value}</td></tr>"
 INFO_SECTION = """\
     <tr class="info-section-header"><td colspan="2">{title}</td></tr>
 {rows}"""
-INFO_OPEN_FILE_ROW = "        <li><code>{path}</code> <span class=\"info-fd\">(fd {fd})</span></li>"
+INFO_OPEN_FILE_ROW = (
+    '        <li><code>{path}</code> <span class="info-fd">(fd {fd})</span></li>'
+)
 
 ABSENT = "---"
 
@@ -412,68 +422,102 @@ def render_process_info_panel(proc):
     cfg = proc["config"]
 
     stopsignal = cfg.get("stopsignal")
-    stopsignal_text = stopsignal.name if hasattr(stopsignal, "name") else value_to_text(stopsignal)
+    stopsignal_text = (
+        stopsignal.name if hasattr(stopsignal, "name") else value_to_text(stopsignal)
+    )
     cmd = cfg.get("command_line") or " ".join(cfg.get("command", []))
 
     # --- Identity section ---
-    identity = _info_section("Identity", [
-        ("Name", proc["name"]),
-        ("Full Name", proc["full_name"]),
-        ("Group", value_to_text(cfg.get("group"))),
-        ("Location", value_to_text(cfg.get("aiovisor"))),
-    ])
+    identity = _info_section(
+        "Identity",
+        [
+            ("Name", proc["name"]),
+            ("Full Name", proc["full_name"]),
+            ("Group", value_to_text(cfg.get("group"))),
+            ("Location", value_to_text(cfg.get("aiovisor"))),
+        ],
+    )
 
     # --- Status section ---
-    status_section = _info_section("Status", [
-        ("State", f'<div class="state {state["state_name"]}">{state["state_name"]}</div>'),
-        ("PID", value_to_text(state["pid"])),
-        ("Last Return", value_to_text(state["last_return"])),
-        ("Last Started", f'<span data-text="{human_date_js(state["start_time"])}"></span>'),
-        ("Last Stopped", f'<span data-text="{human_date_js(state["stop_time"])}"></span>'),
-    ])
+    status_section = _info_section(
+        "Status",
+        [
+            (
+                "State",
+                f'<div class="state {state["state_name"]}">{state["state_name"]}</div>',
+            ),
+            ("PID", value_to_text(state["pid"])),
+            ("Last Return", value_to_text(state["last_return"])),
+            (
+                "Last Started",
+                f'<span data-text="{human_date_js(state["start_time"])}"></span>',
+            ),
+            (
+                "Last Stopped",
+                f'<span data-text="{human_date_js(state["stop_time"])}"></span>',
+            ),
+        ],
+    )
 
     # --- Configuration section ---
-    config_section = _info_section("Configuration", [
-        ("Command", f"<code>{value_to_text(cmd)}</code>"),
-        ("Working Dir", f"<code>{value_to_text(cfg.get('directory'))}</code>"),
-        ("Auto Start", value_to_text(cfg.get("autostart"))),
-        ("Auto Restart", value_to_text(cfg.get("autorestart"))),
-        ("Exit Codes", value_to_text(cfg.get("exitcodes"))),
-        ("Start Retries", value_to_text(cfg.get("startretries"))),
-        ("Start Seconds", value_to_text(cfg.get("startsecs"))),
-        ("Stop Signal", stopsignal_text),
-        ("Stop Wait Secs", value_to_text(cfg.get("stopwaitsecs"))),
-        ("User", value_to_text(cfg.get("user"))),
-        ("Shell", value_to_text(cfg.get("shell"))),
-        ("Environment", value_to_text(cfg.get("environment"))),
-    ])
+    config_section = _info_section(
+        "Configuration",
+        [
+            ("Command", f"<code>{value_to_text(cmd)}</code>"),
+            ("Working Dir", f"<code>{value_to_text(cfg.get('directory'))}</code>"),
+            ("Auto Start", value_to_text(cfg.get("autostart"))),
+            ("Auto Restart", value_to_text(cfg.get("autorestart"))),
+            ("Exit Codes", value_to_text(cfg.get("exitcodes"))),
+            ("Start Retries", value_to_text(cfg.get("startretries"))),
+            ("Start Seconds", value_to_text(cfg.get("startsecs"))),
+            ("Stop Signal", stopsignal_text),
+            ("Stop Wait Secs", value_to_text(cfg.get("stopwaitsecs"))),
+            ("User", value_to_text(cfg.get("user"))),
+            ("Shell", value_to_text(cfg.get("shell"))),
+            ("Environment", value_to_text(cfg.get("environment"))),
+        ],
+    )
 
     # --- Live process section (psutil) ---
     mem = ps.get("memory_full_info") or {}
     cpu = ps.get("cpu_times") or {}
     ctx = ps.get("num_ctx_switches") or {}
 
-    ps_section = _info_section("Live Process Info", [
-        ("Executable", _ps_value(ps.get("exe"), lambda v: f"<code>{v}</code>")),
-        ("OS Cmdline", _ps_value(ps.get("cmdline"), lambda v: f"<code>{' '.join(v)}</code>")),
-        ("CWD (live)", _ps_value(ps.get("cwd"), lambda v: f"<code>{v}</code>")),
-        ("Username", _ps_value(ps.get("username"))),
-        ("Create Time", _ps_value(ps.get("create_time"), lambda v: f'<span data-text="{human_date_js(v)}"></span>')),
-        ("OS Status", _ps_value(ps.get("status"))),
-        ("RSS", _ps_value(mem.get("rss"), human_bytes)),
-        ("VMS", _ps_value(mem.get("vms"), human_bytes)),
-        ("USS", _ps_value(mem.get("uss"), human_bytes)),
-        ("Memory %", _ps_value(ps.get("memory_percent"), lambda v: f"{v:.1f}%")),
-        ("CPU User Time", _ps_value(cpu.get("user"), lambda v: f"{v:.2f}s")),
-        ("CPU System Time", _ps_value(cpu.get("system"), lambda v: f"{v:.2f}s")),
-        ("CPU %", _ps_value(ps.get("cpu_percent"), lambda v: f"{v:.1f}%")),
-        ("Threads", _ps_value(ps.get("num_threads"))),
-        ("Open FDs", _ps_value(ps.get("num_fds"))),
-        ("Ctx Switches (vol)", _ps_value(ctx.get("voluntary"))),
-        ("Ctx Switches (invol)", _ps_value(ctx.get("involuntary"))),
-    ])
+    ps_section = _info_section(
+        "Live Process Info",
+        [
+            ("Executable", _ps_value(ps.get("exe"), lambda v: f"<code>{v}</code>")),
+            (
+                "OS Cmdline",
+                _ps_value(ps.get("cmdline"), lambda v: f"<code>{' '.join(v)}</code>"),
+            ),
+            ("CWD (live)", _ps_value(ps.get("cwd"), lambda v: f"<code>{v}</code>")),
+            ("Username", _ps_value(ps.get("username"))),
+            (
+                "Create Time",
+                _ps_value(
+                    ps.get("create_time"),
+                    lambda v: f'<span data-text="{human_date_js(v)}"></span>',
+                ),
+            ),
+            ("OS Status", _ps_value(ps.get("status"))),
+            ("RSS", _ps_value(mem.get("rss"), human_bytes)),
+            ("VMS", _ps_value(mem.get("vms"), human_bytes)),
+            ("USS", _ps_value(mem.get("uss"), human_bytes)),
+            ("Memory %", _ps_value(ps.get("memory_percent"), lambda v: f"{v:.1f}%")),
+            ("CPU User Time", _ps_value(cpu.get("user"), lambda v: f"{v:.2f}s")),
+            ("CPU System Time", _ps_value(cpu.get("system"), lambda v: f"{v:.2f}s")),
+            ("CPU %", _ps_value(ps.get("cpu_percent"), lambda v: f"{v:.1f}%")),
+            ("Threads", _ps_value(ps.get("num_threads"))),
+            ("Open FDs", _ps_value(ps.get("num_fds"))),
+            ("Ctx Switches (vol)", _ps_value(ctx.get("voluntary"))),
+            ("Ctx Switches (invol)", _ps_value(ctx.get("involuntary"))),
+        ],
+    )
 
-    sections = "\n".join(s for s in [identity, status_section, config_section, ps_section] if s)
+    sections = "\n".join(
+        s for s in [identity, status_section, config_section, ps_section] if s
+    )
     return f"""\
 <div id="proc-modal-content">
   <table class="info-table">
@@ -506,7 +550,8 @@ async def html_process_action(request):
     async with sse_response(request) as sse:
         message, type = await process_do(request)
         text = ReplyMessage(message, type)
-        await sse.send(text, event=DATASTAR_PATCH_ELEMENTS)
+        await datastar_patch_elements(sse, text)
+        await error(sse.send(text, event=DATASTAR_PATCH_ELEMENTS))
     return sse
 
 
@@ -526,7 +571,8 @@ async def html_processes_action(request):
         async for task in asyncio.as_completed(tasks):
             message, type = await task
             text = ReplyMessage(message, type)
-            await sse.send(text, event=DATASTAR_PATCH_ELEMENTS)
+            if not await error(sse.send(text, event=DATASTAR_PATCH_ELEMENTS)):
+                break
     return sse
 
 
@@ -551,10 +597,7 @@ async def api_processes_stream(request):
 
     @info_changed.connect
     async def process_event(sender, info):
-        try:
-            await sse.send(json.dumps(info), event="process")
-        except Exception:
-            log.warning("API events stream: client closed connection %s", peer)
+        if await error(sse.send(json.dumps(info), event="process")):
             finished.set()
 
     async with sse_response(request) as sse:

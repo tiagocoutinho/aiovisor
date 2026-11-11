@@ -3,7 +3,6 @@ import re
 
 from aiohttp.web import StreamResponse
 
-
 SEPARATOR = "\r\n"
 LINE_RE = re.compile(r"\r\n|\r|\n")
 HEADERS = {
