@@ -1,11 +1,10 @@
+import contextlib
 import pathlib
 import platform
-import contextlib
 
 import pytest
 
 from aiovisor.server import config
-
 
 C1_RAW = {
     "programs": {

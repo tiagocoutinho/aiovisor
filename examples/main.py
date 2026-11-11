@@ -1,10 +1,10 @@
 #!/usr/bin/env python
 import ctypes.util
+import os
 import random
 import signal
 import sys
 import time
-import os
 
 pid = os.getpid()
 c = ctypes.CDLL(ctypes.util.find_library("c"))
@@ -13,12 +13,15 @@ duration = float(duration)
 return_code = random.randint(1, 127) if return_code == "r" else int(return_code)
 stop_time = float(stop_time)
 
+
 def setproctitle(name):
     PR_SET_NAME = 15
     name = name.encode()[:15] + b"\0"
     c.prctl(PR_SET_NAME, name, 0, 0, 0)
 
+
 if sys.stdout.isatty():
+
     def out(*message):
         msg = " ".join([f"{name}-{subname} {pid}:", *map(str, message)])
         cols = os.get_terminal_size().columns
@@ -26,6 +29,7 @@ if sys.stdout.isatty():
             msg = prefix * " " + msg
         print(msg, file=sys.stderr)
 else:
+
     def out(*message):
         print(f"   {name}-{subname} {pid}:", *message)
 
@@ -67,7 +71,7 @@ def main():
             time.sleep(0.1)
             leak.append(str(start) * 1000)
         out("Finished!", return_code)
-        exit(return_code)
+        sys.exit(return_code)
     elif duration < 0:
         while True:
             time.sleep(10)

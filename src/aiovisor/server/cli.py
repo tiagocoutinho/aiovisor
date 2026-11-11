@@ -1,10 +1,10 @@
-import pathlib
 import argparse
 import logging.config
+import pathlib
 
 from ..util import log
-from .core import AIOVisor
 from .config import load_config
+from .core import AIOVisor
 
 
 def prepare_logging(config):

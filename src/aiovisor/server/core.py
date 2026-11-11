@@ -1,15 +1,15 @@
+import asyncio
 import contextlib
+import enum
 import functools
 import os
-import enum
-import time
 import signal
 import socket
-import asyncio
+import time
 
+from .. import util
 from ..client import AIOVisor as Client
 from ..util import log
-from .. import util
 from . import process
 
 
@@ -49,19 +49,14 @@ async def remote_task(remote):
             await asyncio.sleep(min(errors, 3))
 
 
-class PosixMonitor:
-
+class BaseMonitor:
     def __init__(self):
         self.running = {}
 
     def start(self):
         process.Process.state_changed.connect(self._on_process_changed)
-        loop = asyncio.get_event_loop()
-        loop.add_signal_handler(signal.SIGCHLD, self._on_child_changed)
 
     def stop(self):
-        loop = asyncio.get_event_loop()
-        loop.remove_signal_handler(signal.SIGCHLD)
         process.Process.state_changed.disconnect(self._on_process_changed)
 
     async def _on_process_changed(self, sender, **kwargs):
@@ -69,16 +64,35 @@ class PosixMonitor:
             return
         self.running[pid] = sender
 
+
+class PosixMonitor(BaseMonitor):
+    def start(self):
+        super().start()
+        loop = asyncio.get_event_loop()
+        loop.add_signal_handler(signal.SIGCHLD, self._on_child_changed)
+
+    def stop(self):
+        loop = asyncio.get_event_loop()
+        loop.remove_signal_handler(signal.SIGCHLD)
+        super().stop()
+
     def _on_child_changed(self):
         with contextlib.suppress(ChildProcessError):
             while info := os.waitid(
                 os.P_ALL, 0, os.WCONTINUED | os.WEXITED | os.WSTOPPED | os.WNOHANG
             ):
+                code = process.ProcessEvent.from_posix(info.si_code)
                 exited = info.si_code in (os.CLD_EXITED, os.CLD_KILLED)
                 func = self.running.pop if exited else self.running.get
                 if proc := func(info.si_pid, None):
-                    coro = process.child_changed.send_async(proc, info=info)
+                    status = info.si_status
+                    coro = process.child_changed.send_async(
+                        proc, code=code, status=status
+                    )
                     asyncio.create_task(coro)
+
+
+Monitor = PosixMonitor if util.use_posix else BaseMonitor
 
 
 class AIOVisor:
@@ -93,7 +107,7 @@ class AIOVisor:
         self.local_procs = {}
         self.remote_map = {}
         remote_changed.connect(self._update_remotes)
-        self._monitor = PosixMonitor()
+        self._monitor = Monitor()
 
     async def _update_remotes(self, sender, info=None, error=None):
         name = info["name"] if info else sender.name
@@ -168,7 +182,8 @@ class AIOVisor:
 
     async def process_action(self, action, full_name, *args):
         remote, name = full_name.split(":", 1)
-        msg = f"{action}ing {full_name}{' with ' + args[0] if args else ''}"
+        verb = "resuming" if action == "resume" else f"{action}ing"
+        msg = f"{verb} {full_name}{' with ' + args[0] if args else ''}"
         try:
             if remote == self.name:
                 proc = self.process(name)

@@ -1,11 +1,11 @@
-import os
-import grp
-import pwd
-import fcntl
-import logging
-import resource
 import contextlib
-
+import fcntl
+import grp
+import logging
+import os
+import pwd
+import resource
+import sys
 
 log = logging.getLogger("aiovisor.daemonize")
 
@@ -42,7 +42,7 @@ def prepare_pidfile(pidfile):
         # Try to get an exclusive lock on the file. This will fail if another
         # process has the file locked.
         fcntl.flock(lockfile, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except IOError:
+    except OSError:
         lockfile.close()
         # Restore pid file content
         with open(pidfile, "w") as lockfile:
@@ -59,7 +59,7 @@ def _daemonize(app, lockfile, user, group, chdir, umask, foreground):
         process_id = os.fork()
 
         if process_id != 0:
-            exit(0)
+            sys.exit(0)
 
         # This is the child process. Continue.
 
@@ -114,5 +114,5 @@ def _daemonize(app, lockfile, user, group, chdir, umask, foreground):
         uid = pwd.getpwnam(user).pw_uid
         os.setuid(uid)
 
-    lockfile.write("%s" % (os.getpid()))
+    lockfile.write(f"{os.getpid()}")
     lockfile.flush()

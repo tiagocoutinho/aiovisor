@@ -23,12 +23,11 @@ tags = ["web", "lab01"]
 ```
 """
 
-import shlex
 import pathlib
 import platform
+import shlex
 
 from ..util import is_posix
-
 
 DEFAULT_LOG_CONFIG = {
     "version": 1,
@@ -73,22 +72,22 @@ def load_config_raw(filename):
 
 
 def config_program(name, cfg, aiovisor):
-    result = dict(
-        name=name,
-        environment=None,
-        directory=None,
-        exitcodes=[0],
-        startsecs=1,
-        startretries=3,
-        autostart=True,
-        stopwaitsecs=10,
-        user=None,
-        umask=-1 if is_posix else None,
-        resources={},
-        group="root",
-        shell=False,
-        aiovisor=aiovisor,
-    )
+    result = {
+        "name": name,
+        "environment": None,
+        "directory": None,
+        "exitcodes": [0],
+        "startsecs": 1,
+        "startretries": 3,
+        "autostart": True,
+        "stopwaitsecs": 10,
+        "user": None,
+        "umask": -1 if is_posix else None,
+        "resources": {},
+        "group": "root",
+        "shell": False,
+        "aiovisor": aiovisor,
+    }
     if is_posix:
         import signal
 
@@ -107,7 +106,7 @@ def config_programs(cfg, aiovisor):
 
 
 def config_logging(cfg):
-    result = dict(version=1, disable_existing_loggers=False)
+    result = {"version": 1, "disable_existing_loggers": False}
     result.update(cfg)
     return result
 
@@ -120,7 +119,7 @@ def config_web(cfg):
 
 def config_main(cfg):
     uname = platform.uname()
-    result = dict(uname=uname, name=uname.node)
+    result = {"uname": uname, "name": uname.node}
     result.update(cfg)
     result["logging"] = config_logging(result.get("logging", DEFAULT_LOG_CONFIG))
     return result
@@ -133,12 +132,12 @@ def config_remotes(cfg):
 def parse_raw_config(config):
     main = config_main(config.get("main", {}))
     name = main["name"]
-    return dict(
-        main=main,
-        programs=config_programs(config.get("programs", {}), name),
-        web=config_web(config.get("web")),
-        aiovisor=config_remotes(config.get("aiovisor", {})),
-    )
+    return {
+        "main": main,
+        "programs": config_programs(config.get("programs", {}), name),
+        "web": config_web(config.get("web")),
+        "aiovisor": config_remotes(config.get("aiovisor", {})),
+    }
 
 
 def load_config(config_file):

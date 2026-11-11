@@ -3,9 +3,9 @@ import logging
 import os
 import sys
 
-from blinker import signal, Signal
+from blinker import Signal, signal
 
-__all__ = ["signal", "Signal", "log", "is_posix"]
+__all__ = ["Signal", "is_posix", "log", "signal"]
 
 
 log = logging.getLogger(__package__)
@@ -13,6 +13,11 @@ log = logging.getLogger(__package__)
 
 is_posix = os.name == "posix"
 py_ver = sys.version_info[:2]
+
+# use posix if in a posix OS. When true, aiovisor will create processes with
+# popen and monitor them by registering for child signal events. This allows
+# it to react to SIGSTOP/SIGCONT from other places
+use_posix = is_posix
 
 
 class AIOVisorError(Exception):

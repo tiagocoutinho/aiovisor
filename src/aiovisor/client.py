@@ -1,6 +1,7 @@
-import json
-import aiohttp
 import functools
+import json
+
+import aiohttp
 
 from aiovisor.server.process import ProcessState
 

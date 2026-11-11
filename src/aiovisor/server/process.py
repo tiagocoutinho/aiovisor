@@ -1,15 +1,15 @@
-import enum
-import functools
-import os
-import time
 import asyncio
+import enum
+import os
 import resource
 import signal
+import subprocess
+import time
 
 import psutil
 
 from .. import util
-from ..util import Signal, log, AIOVisorError
+from ..util import AIOVisorError, Signal, log
 
 PSUTIL_ATTRS = (
     "cmdline",
@@ -31,6 +31,24 @@ PSUTIL_ATTRS = (
 
 info_changed = util.signal("process_info_changed")
 child_changed = util.signal("process_child_changed")
+
+
+class ProcessEvent(enum.IntEnum):
+    Exited = 0
+    Killed = 1
+    Suspended = 2
+    Resumed = 3
+
+    @classmethod
+    def from_posix(cls, code):
+        if code == os.CLD_EXITED:
+            return cls.Exited
+        elif code == os.CLD_KILLED:
+            return cls.Killed
+        elif code == os.CLD_CONTINUED:
+            return cls.Resumed
+        elif code == os.CLD_STOPPED:
+            return cls.Suspended
 
 
 class ProcessState(enum.IntEnum):
@@ -105,7 +123,7 @@ async def create_process(config, preexec_fn=None):
     )
 
 
-class Process:
+class PosixProcess:
     state_changed = Signal()
 
     def __init__(self, name, config):
@@ -115,7 +133,8 @@ class Process:
         self.start_time = None
         self.stop_time = None
         self.log = log.getChild(f"{type(self).__name__}.{name}")
-        self.proc = None
+        self._proc = None
+        self.psutil = None
         self.last_returncode = None
         self.last_return = "---"
         self._attempt = 0
@@ -124,6 +143,18 @@ class Process:
 
     def __getattr__(self, name):
         return self.config[name]
+
+    @property
+    def proc(self):
+        return self._proc
+
+    @proc.setter
+    def proc(self, proc):
+        self._proc = proc
+        if proc is None or proc.returncode is not None:
+            self.psutil = None
+        else:
+            self.psutil = proc
 
     @property
     def full_name(self):
@@ -143,29 +174,29 @@ class Process:
     def info(self):
         ps_data = {}
         try:
-            if self.proc:
+            if self.psutil:
                 ps_data |= {
                     k: v._asdict() if isinstance(v, tuple) else v
-                    for k, v in self.proc.as_dict(PSUTIL_ATTRS).items()
+                    for k, v in self.psutil.as_dict(PSUTIL_ATTRS).items()
                 }
         except (FileNotFoundError, psutil.NoSuchProcess):
             pass
-        return dict(
-            name=self.name,
-            full_name=self.full_name,
-            config=self.config,
-            aiovisor=self.aiovisor,
-            state=dict(
-                state=self.state,
-                state_name=self.state.name,
-                start_time=self.start_time,
-                stop_time=self.stop_time,
-                last_return=self.last_return,
-                last_returncode=self.last_returncode,
-                pid=self.pid,
-            ),
-            ps=ps_data,
-        )
+        return {
+            "name": self.name,
+            "full_name": self.full_name,
+            "config": self.config,
+            "aiovisor": self.aiovisor,
+            "state": {
+                "state": self.state,
+                "state_name": self.state.name,
+                "start_time": self.start_time,
+                "stop_time": self.stop_time,
+                "last_return": self.last_return,
+                "last_returncode": self.last_returncode,
+                "pid": self.pid,
+            },
+            "ps": ps_data,
+        }
 
     def _pre_exec(self):
         if not (resources := self.config["resources"]):
@@ -174,7 +205,7 @@ class Process:
             if value is None:
                 continue
             res = getattr(resource, "RLIMIT_" + key.upper())
-            soft, hard = resource.getrlimit(res)
+            _soft, hard = resource.getrlimit(res)
             resource.setrlimit(res, (value, hard))
 
     async def change_state(self, state):
@@ -187,13 +218,13 @@ class Process:
             self, old_state=old_state, new_state=state
         )
 
-    async def _on_child_changed(self, info):
-        if info.si_code == os.CLD_EXITED:
+    async def _on_child_changed(self, code, status):
+        if code == ProcessEvent.Exited:
             self.stop_time = time.time()
-            exit_code = info.si_status
+            exit_code = status
             self.last_returncode = exit_code
             self.last_return = f"Exited ({exit_code})"
-            self.log.info(f"Finished with {exit_code} ({info.si_status})")
+            self.log.info(f"Finished with {exit_code}")
             if self.state == ProcessState.Starting:
                 attempts = self.config["startretries"] + 1
                 if self._attempt < attempts:
@@ -203,16 +234,16 @@ class Process:
             else:
                 state = ProcessState.Exited
             self.proc = None
-        elif info.si_code == os.CLD_KILLED:
+        elif code == ProcessEvent.Killed:
             self.stop_time = time.time()
-            sig = info.si_status
+            sig = status
             self.log.info(f"Killed by {sig}")
             self.proc = None
             state = ProcessState.Stopped
             self.last_return = f"Stopped ({sig})"
-        elif info.si_code == os.CLD_STOPPED:
+        elif code == ProcessEvent.Suspended:
             state = ProcessState.Paused
-        elif info.si_code == os.CLD_CONTINUED:
+        elif code == ProcessEvent.Resumed:
             state = ProcessState.Running
         await self.change_state(state)
 
@@ -228,7 +259,10 @@ class Process:
 
     async def _wait_for_state_change(self, timeout):
         event = asyncio.Event()
-        async def on_change_event(sender, **kwargs): event.set()
+
+        async def on_change_event(sender, **kwargs):
+            event.set()
+
         self.state_changed.connect(on_change_event, sender=self)
         try:
             async with asyncio.timeout(timeout):
@@ -238,10 +272,12 @@ class Process:
             return False
         return True
 
+    async def _create_process(self):
+        return await create_process(self.config, self._pre_exec)
+
     async def _start(self):
-        config = self.config
-        attempts = config["startretries"] + 1
-        startsecs = config["startsecs"]
+        attempts = self.config["startretries"] + 1
+        startsecs = self.config["startsecs"]
 
         while True:
             if self._attempt:
@@ -249,7 +285,7 @@ class Process:
             self._attempt += 1
             self.log.info("Starting (attempt %d of %d)", self._attempt, attempts)
             try:
-                self.proc = await create_process(config, self._pre_exec)
+                self.proc = await self._create_process()
             except FileNotFoundError as error:
                 self.log.error("Cannot start program: %r", error)
                 self.last_return = f"{error.strerror}: {error.filename}"
@@ -258,10 +294,11 @@ class Process:
                 self.last_return = str(error)
             self.start_time = time.time()
             await self.change_state(ProcessState.Starting)
-            happened = (await self._wait_for_state_change(startsecs)) if startsecs else False
+            happened = (
+                (await self._wait_for_state_change(startsecs)) if startsecs else False
+            )
             if not happened or self.state == ProcessState.Fatal:
                 break
-        self._start_task = None
 
         if self.state != ProcessState.Starting:
             return
@@ -292,7 +329,7 @@ class Process:
             return
         start_stop_time = time.monotonic()
         self.log.info("Sending stop...")
-        if self._start_task:
+        if self._start_task and self.state == ProcessState.Starting:
             self._start_task.cancel()
             self._start_task = None
         await self.change_state(ProcessState.Stopping)
@@ -341,15 +378,91 @@ class Process:
         if self.state == ProcessState.Paused:
             raise AIOVisorError(f"{self.name} already paused!")
         if self.state != ProcessState.Running:
-            raise AIOVisorError(f"Cannot pause {self.name} when it is {self.state.name}!")
-        self.proc.suspend()
+            raise AIOVisorError(
+                f"Cannot pause {self.name} when it is {self.state.name}!"
+            )
+        self.psutil.suspend()
 
     async def resume(self):
         if self.state != ProcessState.Paused:
-            raise AIOVisorError(f"Cannot resume {self.name} when it is {self.state.name}!")
-        self.proc.resume()
+            raise AIOVisorError(
+                f"Cannot resume {self.name} when it is {self.state.name}!"
+            )
+        self.psutil.resume()
+
+
+class AsyncIOProcess(PosixProcess):
+    @PosixProcess.proc.setter
+    def proc(self, proc):
+        self._proc = proc
+        if proc is None or proc.returncode is not None:
+            self.psutil = None
+        else:
+            self.psutil = psutil.Process(proc.pid)
+
+    def _create_process_args(self):
+        if shell := self.config["shell"]:
+            args = [self.config["command_line"]]
+        else:
+            args = self.config["command"]
+        kwargs = {
+            "env": self.config["environment"],
+            "cwd": self.config["directory"],
+            "close_fds": True,
+            "shell": shell,
+            "universal_newlines": False,
+            "bufsize": 0,
+        }
+        if util.is_posix:
+            kwargs["start_new_session"] = True
+            kwargs["user"] = self.config["user"]
+            kwargs["preexec_fn"] = self._pre_exec
+        else:
+            kwargs["creationflags"] = [subprocess.CREATE_NEW_PROCESS_GROUP]
+        return args, kwargs
+
+    async def _create_process(self):
+        args, kwargs = self._create_process_args()
+        if self.config["shell"]:
+            create = asyncio.create_subprocess_shell
+        else:
+            create = asyncio.create_subprocess_exec
+        try:
+            return await create(*args, **kwargs)
+        except FileNotFoundError as error:
+            self.log.error("Cannot start program: %r", error)
+            self.last_return = f"{error.strerror}: {error.filename}"
+
+    async def _wait_for_state_change(self, timeout):
+        if self.proc is None:
+            return False
+        try:
+            exit_code = await asyncio.wait_for(self.proc.wait(), timeout)
+        except TimeoutError:
+            return False
+        status = ProcessEvent.Exited
+        if util.is_posix and exit_code < 0:
+            exit_code -= exit_code
+            status = ProcessEvent.Killed
+        await self._on_child_changed(status, exit_code)
+        return True
+
+    async def _start(self):
+        await super()._start()
+        await self._wait_for_state_change(None)
+
+    async def suspend(self):
+        super().suspend()
+        await child_changed.send_async(self, code=ProcessEvent.Suspended, status=None)
+
+    async def resume(self):
+        super().resume()
+        await child_changed.send_async(self, code=ProcessEvent.Resumed, status=None)
+
+
+Process = PosixProcess if util.use_posix else AsyncIOProcess
 
 
 @Process.state_changed.connect
-async def state_event_to_info(sender: Process, old_state, new_state):
+async def state_event_to_info(sender, old_state, new_state):
     await info_changed.send_async(sender, info=sender.info())

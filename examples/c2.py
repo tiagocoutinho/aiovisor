@@ -29,7 +29,5 @@ prog_count = [
 ]
 
 programs = {
-    name: prog
-    for type, n in prog_count
-    for name, prog in progs(type, n).items()
+    name: prog for type, n in prog_count for name, prog in progs(type, n).items()
 }

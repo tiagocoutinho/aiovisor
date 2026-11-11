@@ -24,33 +24,36 @@ prog_count = [
 ]
 
 programs = {
-    name: prog
-    for type, n in prog_count
-    for name, prog in progs(type, n).items()
+    name: prog for type, n in prog_count for name, prog in progs(type, n).items()
 }
 
 programs["exits ok"] = {
     "command": ["python", "main.py", "BadDog", "A", "1", "0", "0.5"],
-    "startsecs": 0.9,
-}
-programs["exits bad"] = {
-    "command": ["python", "main.py", "BadDog", "B", "1", "69", "0.5"],
-    "startsecs": 0.9,
+    "startsecs": 0.1,
+    "group": "error",
 }
 
-programs["fails"] = {
-    "command": ["python", "main.py", "BadDog", "C", ".9", "0", "0.5"],
-    "startsecs": 1.1,
+programs["exits bad"] = {
+    "command": ["python", "main.py", "BadDog", "B", "1", "69", "0.5"],
+    "startsecs": 0.1,
+    "group": "error",
 }
 
 programs["stops bad"] = {
     "command": ["python", "main.py", "BadDog", "D", "-1", "0", "3"],
     "startsecs": 0.1,
     "stopwaitsecs": 1,
+    "group": "error",
+}
+
+programs["fails"] = {
+    "command": ["python", "main.py", "BadDog", "C", ".5", "0", "0.5"],
+    "startsecs": 2,
+    "group": "error",
 }
 
 
-_aiovisor = {
+aiovisor = {
     "BL00-OH": {"url": "http://localhost:8092"},
     "BL00-EH": {"url": "http://localhost:8093"},
 }

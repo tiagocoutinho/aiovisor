@@ -30,11 +30,8 @@ prog_count = [
     ("NI6602", 3),
     ("gepace", 1),
     ("cryocon", 2),
-
 ]
 
 programs = {
-    name: prog
-    for type, n in prog_count
-    for name, prog in progs(type, n).items()
+    name: prog for type, n in prog_count for name, prog in progs(type, n).items()
 }
