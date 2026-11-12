@@ -108,21 +108,6 @@ STOPPABLE_STATES = {
 }
 
 
-async def create_process(config, preexec_fn=None):
-    return psutil.Popen(
-        config["command"],
-        env=config["environment"],
-        cwd=config["directory"],
-        shell=config["shell"],
-        user=config["user"],
-        close_fds=True,
-        universal_newlines=False,
-        bufsize=0,
-        start_new_session=True,
-        preexec_fn=preexec_fn,
-    )
-
-
 class Process:
     state_changed = Signal()
 
