@@ -63,12 +63,46 @@ main {
 
 .content {
   align-items: center;
-  width: max(900px, 90%);
+  width: 90%;
 }
 
 button.control {
-  padding: 4px 10px;
+  padding: 4px 12px;
   margin: 0;
+  font-size: larger;
+}
+
+button.control:hover:not(:disabled) {
+  background-color: lightblue;
+}
+
+/* Button group — Bootstrap-style */
+.btn-group {
+  display: inline-flex;
+  vertical-align: middle;
+}
+
+.btn-group button.control {
+  border-radius: 0;
+  border-width: 0;
+}
+
+.btn-group button.control:first-child {
+  border-radius: 4px 0 0 4px;
+}
+
+.btn-group button.control:last-child {
+  border-radius: 0 4px 4px 0;
+}
+
+.btn-group button.control:only-child {
+  border-radius: 4px;
+}
+
+.toolbar-groups {
+  display: flex;
+  gap: 6px;
+  align-items: center;
 }
 
 button.sort {
@@ -96,7 +130,7 @@ button.sort:disabled {
 }
 
 .processes-table td {
-  padding: 4px;
+  padding: 4px 4px;
 }
 
 .processes-table thead>tr {
@@ -128,8 +162,12 @@ button.sort:disabled {
   min-width: 100px;
 }
 
+.processes-table th.full {
+  min-width: 150px;
+}
+
 .processes-table th.controls {
-  min-width: 200px;
+  min-width: 160px;
 }
 
 .processes-table th.started,
@@ -157,34 +195,49 @@ div.state {
   padding: 2px 10px;
 }
 
+.mini-state {
+  padding: 2px 10px;
+  color: white;
+  border: 1px solid grey;
+  border-radius: 4px;
+}
+
+.mini-state.Running,
 div.state.Running {
   background-color: darkgreen;
 }
 
+.mini-state.Paused,
 div.state.Paused {
   background-color: darkgrey;
 }
 
+.mini-state.Starting,
 div.state.Starting {
   background-color: darkblue;
 }
 
+.mini-state.Fatal,
 div.state.Fatal {
   background-color: purple;
 }
 
+.mini-state.Stopped,
 div.state.Stopped {
   background-color: darkred;
 }
 
+.mini-state.Exited,
 div.state.Exited {
   background-color: black;
 }
 
+.mini-state.Backoff,
 div.state.Backoff {
   background-color: rgb(100 100 100);
 }
 
+.mini-state.Stopping,
 div.state.Stopping {
   background-color: darkorange;
 }
@@ -392,4 +445,57 @@ div.state.Stopping {
   .info-fd {
     color: #666;
   }
+}
+
+
+
+.processes-table th.full,
+.processes-table td.full {
+  display: none;
+}
+
+
+@media (max-width: 1600px) {
+  .processes-table th.started,
+  .processes-table th.stopped,
+  .processes-table td.started,
+  .processes-table td.stopped {
+    display: none;
+  }
+}
+
+@media (max-width: 1200px) {
+  .processes-table th.pid,
+  .processes-table td.pid {
+    display: none;
+  }
+}
+
+@media (max-width: 1000px) {
+  .processes-table th.returncode,
+  .processes-table td.returncode {
+    display: none;
+  }
+  .content {
+    width: 100%;
+  }
+}
+
+@media (max-width: 750px) {
+  .processes-table th.state,
+  .processes-table td.state,
+  .processes-table th.name,
+  .processes-table td.name,
+  .processes-table th.location,
+  .processes-table td.location,
+  .processes-table th.group,
+  .processes-table td.group {
+    display: none;
+  }
+
+  .processes-table th.full,
+  .processes-table td.full {
+    display: table-cell;
+  }
+
 }
