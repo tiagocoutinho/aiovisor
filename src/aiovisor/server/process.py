@@ -339,6 +339,7 @@ class Process:
         await self.change_state(ProcessState.Running)
 
         await self._wait_for_state_change(None)
+        self.log.error("Finished %s", self.state.name)
 
     async def restart(self):
         if self.state.is_stoppable:
@@ -374,6 +375,7 @@ class Process:
                 "Refused to stop in %g seconds. Going in for the kill", timeout
             )
             await self._kill()
+        await proc.wait()
 
     async def kill(self):
         if self.state == ProcessState.Stopped:
@@ -393,7 +395,7 @@ class Process:
             return
         await self.change_state(ProcessState.Stopping)
         proc.kill()
-
+        await proc.wait()
         self.log.info("Killed")
 
     async def signal(self, signame):
