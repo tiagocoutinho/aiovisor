@@ -1,4 +1,5 @@
 import asyncio
+import ctypes.util
 import enum
 import os
 import resource
@@ -108,6 +109,20 @@ STOPPABLE_STATES = {
 }
 
 
+libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+
+
+def _check(ret: int, msg: str) -> None:
+    if ret < 0:
+        e = ctypes.get_errno()
+        raise OSError(e, f"{msg}: {os.strerror(e)}")
+
+
+def mount(source, target, fs_type, flags=0, data=None):
+    ret = libc.mount(source, target, fs_type, flags, data)
+    _check(ret, f"Failed to mount {target}")
+
+
 class Process:
     state_changed = Signal()
 
@@ -183,9 +198,7 @@ class Process:
         }
 
     def _pre_exec(self):
-        if not (resources := self.config["resources"]):
-            return
-        for key, value in resources.items():
+        for key, value in self.config["resources"].items():
             if value is None:
                 continue
             res = getattr(resource, "RLIMIT_" + key.upper())
@@ -292,11 +305,13 @@ class Process:
         attempts = self.config["startretries"] + 1
         startsecs = self.config["startsecs"]
 
-        while True:
+        while self.state != ProcessState.Fatal:
             if self._attempt:
                 await asyncio.sleep(self._attempt)
             self._attempt += 1
             self.log.info("Starting (attempt %d of %d)", self._attempt, attempts)
+            self.start_time = time.time()
+            await self.change_state(ProcessState.Starting)
             try:
                 self.proc = await self._create_process()
             except FileNotFoundError as error:
@@ -305,13 +320,17 @@ class Process:
             except Exception as error:
                 self.log.error("Cannot start program: %r", error)
                 self.last_return = str(error)
-            self.start_time = time.time()
-            await self.change_state(ProcessState.Starting)
-            happened = (
-                (await self._wait_for_state_change(startsecs)) if startsecs else False
-            )
-            if not happened or self.state == ProcessState.Fatal:
-                break
+            else:
+                happened = (
+                    (await self._wait_for_state_change(startsecs)) if startsecs else False
+                )
+                if happened:
+                    continue
+                else:
+                    break
+            # Exception handling
+            state = ProcessState.Backoff if self._attempt < attempts else ProcessState.Fatal
+            await self.change_state(state)
 
         if self.state != ProcessState.Starting:
             return
