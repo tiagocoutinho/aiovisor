@@ -11,15 +11,18 @@ from aiovisor.server.core import AIOVisor, remote_changed
 from aiovisor.server.process import ProcessState, info_changed
 from aiovisor.util import log, setup_event_loop
 
-START = "&#x23F5;"
-PAUSE = "&#x23F8;"
-RESTART = "&#x21BA;"
-STOP = "&#x23F9;"
-KILL = "&#x1F571;"
 
-DELETE = "&#x2672;"
-LOGS = "&#x2399;"
-ATTACH = "&#x2328;"
+B = {
+    "START": "▶️",
+    "PAUSE": "⏸️",
+    "RESTART": "🔁",
+    "STOP": "⏹️",
+    "KILL": "🟥",
+    "INFO": "ℹ️",
+    "DELETE": "&#x2672;",
+    "LOGS": "&#x2399;",
+    "ATTACH": "&#x2328;",
+}
 
 PAGE = """\
 <!DOCTYPE html>
@@ -44,29 +47,25 @@ PAGE = """\
     <div class="content">
       <div class="toolbar">
         <div class="toolbar-groups">
-            <div class="btn-group">
-              <button class="control" data-on:click="@post('/processes/start', {{contentType: 'json'}})" title="Start selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x23F5;</button>
-              <button class="control" data-on:click="@post('/processes/stop', {{contentType: 'json'}})" title="Stop selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x23F9;</button>
-              <button class="control" data-on:click="@post('/processes/restart', {{contentType: 'json'}})" title="Restart selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x21BA;</button>
-            </div>
-            <div class="btn-group">
-              <button class="control" data-on:click="@post('/processes/resume', {{contentType: 'json'}})" title="Resume selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x23F5;</button>
-              <button class="control" data-on:click="@post('/processes/suspend', {{contentType: 'json'}})" title="Pause selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x23F8;</button>
-            </div>
-            <div class="btn-group">
-              <button class="control" data-on:click="@post('/processes/signal/KILL', {{contentType: 'json'}})" title="Hard kill selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">&#x1F571;</button>
-            </div>
+          <button class="control start" data-on:click="@post('/processes/start', {{contentType: 'json'}})" title="Start selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">{B[START]}</button>
+          <button class="control stop" data-on:click="@post('/processes/stop', {{contentType: 'json'}})" title="Stop selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">{B[STOP]}</button>
+          &nbsp;
+          <button class="control restart" data-on:click="@post('/processes/restart', {{contentType: 'json'}})" title="Restart selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">{B[RESTART]}</button>
+          <button class="control resume" data-on:click="@post('/processes/resume', {{contentType: 'json'}})" title="Resume selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">{B[START]}</button>
+          <button class="control pause" data-on:click="@post('/processes/suspend', {{contentType: 'json'}})" title="Pause selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">{B[PAUSE]}</button>
+          &nbsp;
+          <button class="control kill" data-on:click="@post('/processes/signal/KILL', {{contentType: 'json'}})" title="Hard kill selected programs" data-attr:disabled="!Object.values($processes).some(Boolean)">{B[KILL]}</button>
         </div>
         <div>
-            <input id="processes-table-filter" type="search" data-bind:search placeholder="Filter by name or state" />
+          <input id="processes-table-filter" type="search" data-bind:search placeholder="Filter by name or state" />
         </div>
         </div>
         <div class="processes-table-container">
-        <table id="processes-table" class="processes-table" data-init="@get('/processes/table/stream')">
+          <table id="processes-table" class="processes-table" data-init="@get('/processes/table/stream')">
             <thead id="processes-table-head"></thead>
             <tbody id="processes-table-body"></tbody>
             <tfoot id="processes-table-foot"></tfoot>
-        </table>
+          </table>
         </div>
         <div class="log"><span id="messages"></span></div>
       </div>
@@ -163,7 +162,7 @@ async def monitor(sse, event, interval=1):
 async def index(request):
     aiovisor = request.app[supervisor]
     title = aiovisor.config["main"]["name"]
-    html = PAGE.format(title=title)
+    html = PAGE.format(title=title, B=B)
     return web.Response(text=html, content_type="text/html")
 
 
@@ -173,6 +172,7 @@ TABLE_HEAD = """\
     <input data-bind="checkall" type="checkbox" data-on:change="@setAll($checkall, {{ include: /^processes\\./ }})"/>
   </th>
 {columns}
+  <th scope="col" class="mobile-controls">Controls</th>
   <th scope="col" class="controls">Controls</th>
 </tr></thead>"""
 
@@ -184,7 +184,7 @@ TABLE_HEAD_CELL = """\
 
 TABLE_COLUMNS = (
     ("state", "State"),
-    ("full", "Program"),
+    ("mobile-name", "Program"),
     ("name", "Name"),
     ("group", "Group"),
     ("location", "Location"),
@@ -194,11 +194,21 @@ TABLE_COLUMNS = (
     ("returncode", "Last return"),
 )
 
+CONTROLS = """\
+{start_button}
+<button class="control stop" data-on:click="el.classList.add('loading'); @post('/process/stop/{full_name}', {{filterSignals: {{exclude: '.*'}}}})" {can_stop} title="Stop the program">{B[STOP]}</button>
+<button class="control restart" data-on:click="@post('/process/restart/{full_name}', {{filterSignals: {{exclude: '.*'}}}})" {can_restart} title="Restart the program">{B[RESTART]}</button>
+&nbsp;
+<button class="control kill" data-on:click="@post('/process/signal/{full_name}/KILL', {{filterSignals: {{exclude: '.*'}}}})" {can_kill} title="Hard kill the program">{B[KILL]}</button>
+&nbsp;
+<button class="control info" data-on:click="$proc_modal_open = true; @get('/process/info/{full_name}', {{filterSignals: {{exclude: '.*'}}}})" title="Show process details">{B[INFO]}</button>
+"""
+
 TABLE_ROW = """\
 <tr data-show="'{full_name}'.includes($search) || '{state[state_name]}'.includes($search)" id="{id}">
   <td class="select"><input type="checkbox" data-bind="processes.{full_name}"></td>
   <td class="state"><div class="state {state[state_name]}">{state[state_name]}</div></td>
-  <td class="full">{full_name}<br/><span class="mini-state {state[state_name]}">{state[state_name]}</span></td>
+  <td class="mobile-name">{name}:{config[group]}<br/><i>@{config[aiovisor]}</i></td>
   <td class="name">{name}</td>
   <td class="group">{config[group]}</td>
   <td class="location">{config[aiovisor]}</td>
@@ -206,14 +216,12 @@ TABLE_ROW = """\
   <td class="started" data-text="{start_time}"></td>
   <td class="stopped" data-text="{stop_time}"></td>
   <td class="returncode">{state[last_return]}</td>
+  <td class="mobile-controls">
+    <span class="mini-state {state[state_name]}">{state[state_name]}</span><br/>
+    <div style="display:flex; justify-content:right;">{controls}</div>
+  </td>
   <td class="controls">
-    <div class="btn-group">
-      {start_button}
-      <button class="control" data-on:click="el.classList.add('loading'); @post('/process/stop/{full_name}', {{filterSignals: {{exclude: '.*'}}}})" {can_stop} title="Stop the program">&#x23F9;</button>
-      <button class="control" data-on:click="@post('/process/restart/{full_name}', {{filterSignals: {{exclude: '.*'}}}})" {can_restart} title="Restart the program">&#x21BA;</button>
-      <button class="control" data-on:click="@post('/process/signal/{full_name}/KILL', {{filterSignals: {{exclude: '.*'}}}})" {can_kill} title="Hard kill the program">&#x1F571;</button>
-      <button class="control" data-on:click="$proc_modal_open = true; @get('/process/info/{full_name}', {{filterSignals: {{exclude: '.*'}}}})" title="Show process details">i</button>
-    </div>
+    <div style="display:flex; justify-content:center;">{controls}</div>
   </td>
 </tr>
 """
@@ -248,29 +256,35 @@ def render_processes_table_row(proc):
     if state.is_startable:
         post = f"/process/start/{full_name}"
         tooltip = "Start the program"
-        text = START
+        text = B["START"]
+        klass = "start"
     else:
         paused = state == ProcessState.Paused
         action = "resume" if paused else "suspend"
         post = f"/process/{action}/{full_name}"
         tooltip = "Resume execution" if paused else "Pause the program"
-        text = START if paused else PAUSE
-    btn = f"""<button class="control" data-on:click=\"@post('{post}', {{filterSignals: {{exclude: '.*'}}}})\" title="{tooltip}">{text}</button>"""
+        text = B["START"] if paused else B["PAUSE"]
+        klass = "start" if paused else "pause"
+    btn = f"""<button class="control {klass}" data-on:click=\"@post('{post}', {{filterSignals: {{exclude: '.*'}}}})\" title="{tooltip}">{text}</button>"""
     can_stop = "" if state.is_stoppable else "disabled"
     can_restart = "" if state != ProcessState.Backoff else "disabled"
     can_kill = "" if state.is_killable else "disabled"
     start_time_js = human_date_js(proc["state"]["start_time"])
     stop_time_js = human_date_js(proc["state"]["stop_time"])
     id = "processes-table-" + full_name.replace(":", "-")
-    return TABLE_ROW.format(
-        start_button=btn,
+    controls = CONTROLS.format(start_button=btn,
         can_stop=can_stop,
         can_restart=can_restart,
         can_kill=can_kill,
+        B=B,
+        **proc,
+    )
+    return TABLE_ROW.format(
         start_time=start_time_js,
         stop_time=stop_time_js,
         pid=proc["state"]["pid"] or "---",
         id=id,
+        controls=controls,
         **proc,
     )
 
@@ -518,15 +532,7 @@ def render_process_info_panel(proc):
     sections = "\n".join(
         s for s in [identity, status_section, config_section, ps_section] if s
     )
-    return f"""\
-<div id="proc-modal-content">
-  <table class="info-table">
-    <tbody>
-{sections}
-    </tbody>
-  </table>
-</div>
-"""
+    return f"""<div id="proc-modal-content"><table class="info-table"><tbody>{sections}</tbody></table></div>"""
 
 
 @routes.get("/process/info/{full_name}")

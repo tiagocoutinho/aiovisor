@@ -67,41 +67,18 @@ main {
 }
 
 button.control {
-  padding: 4px 12px;
-  margin: 0;
-  font-size: larger;
+  padding: 2px;
+  background-color: transparent;
+  font-size: x-large;
+  border: 0;
 }
 
 button.control:hover:not(:disabled) {
   background-color: lightblue;
 }
 
-/* Button group — Bootstrap-style */
-.btn-group {
-  display: inline-flex;
-  vertical-align: middle;
-}
-
-.btn-group button.control {
-  border-radius: 0;
-  border-width: 0;
-}
-
-.btn-group button.control:first-child {
-  border-radius: 4px 0 0 4px;
-}
-
-.btn-group button.control:last-child {
-  border-radius: 0 4px 4px 0;
-}
-
-.btn-group button.control:only-child {
-  border-radius: 4px;
-}
-
 .toolbar-groups {
   display: flex;
-  gap: 6px;
   align-items: center;
 }
 
@@ -113,6 +90,7 @@ button.sort {
 button.sort:disabled {
   color: red;
 }
+
 
 .processes-table-container {
   height: calc(100vh - var(--navbar-height) - var(--toolbar-height) - var(--log-height));
@@ -155,20 +133,21 @@ button.sort:disabled {
 }
 
 .processes-table th.select {
-  min-width: 50px;
+  min-width: 30px;
 }
 
 .processes-table th.state {
   min-width: 100px;
 }
 
-.processes-table th.full {
-  min-width: 150px;
+.processes-table th.mobile-name {
+  min-width: 135px;
 }
 
 .processes-table th.controls {
-  min-width: 160px;
+  min-width: 140px;
 }
+
 
 .processes-table th.started,
 .processes-table th.stopped {
@@ -184,7 +163,14 @@ button.sort:disabled {
 }
 
 .processes-table td.controls {
+  align-content: center;
   text-align: center;
+}
+
+.processes-table td.mobile-controls {
+  align-content: center;
+  text-align: end;
+  min-width: 150px;
 }
 
 div.state {
@@ -449,8 +435,10 @@ div.state.Stopping {
 
 
 
-.processes-table th.full,
-.processes-table td.full {
+.processes-table th.mobile-name,
+.processes-table td.mobile-name,
+.processes-table th.mobile-controls,
+.processes-table td.mobile-controls {
   display: none;
 }
 
@@ -489,12 +477,16 @@ div.state.Stopping {
   .processes-table th.location,
   .processes-table td.location,
   .processes-table th.group,
-  .processes-table td.group {
+  .processes-table td.group,
+  .processes-table th.controls,
+  .processes-table td.controls {
     display: none;
   }
 
-  .processes-table th.full,
-  .processes-table td.full {
+  .processes-table th.mobile-name,
+  .processes-table td.mobile-name,
+  .processes-table th.mobile-controls,
+  .processes-table td.mobile-controls {
     display: table-cell;
   }
 
